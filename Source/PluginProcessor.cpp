@@ -214,7 +214,7 @@ bool IRBlendAudioProcessor::loadSlotFile (int slot, const File& file)
     s.name = file.getFileNameWithoutExtension();
     s.raw = std::move (buf);
     s.rawRate = rate;
-    library.addRecent (file);
+    library->addRecent (file);
     dirty = true;
     return true;
 }

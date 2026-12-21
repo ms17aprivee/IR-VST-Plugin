@@ -61,7 +61,7 @@ public:
 
     //==========================================================================
     juce::AudioProcessorValueTreeState apvts;
-    IRLibrary library;
+    juce::SharedResourcePointer<IRLibrary> library;
     int selectedSlot = 0;
 
     bool loadSlotFile (int slot, const juce::File& file);
