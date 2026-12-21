@@ -1,0 +1,254 @@
+#pragma once
+#include <JuceHeader.h>
+#include <cmath>
+
+//==============================================================================
+// Kleine, allokationsfreie Biquad-Implementierung (RBJ Audio-EQ-Cookbook).
+// Wird sowohl offline (IR-Rendering) als auch im Audio-Thread (Dyn-Speaker) benutzt.
+//==============================================================================
+struct Biquad
+{
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    double z1 = 0, z2 = 0;
+
+    void reset() noexcept { z1 = z2 = 0; }
+    void setIdentity() noexcept { b0 = 1; b1 = b2 = a1 = a2 = 0; }
+
+    inline float process (float x) noexcept
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return (float) y;
+    }
+
+    void setNormalised (double B0, double B1, double B2, double A0, double A1, double A2) noexcept
+    {
+        b0 = B0 / A0; b1 = B1 / A0; b2 = B2 / A0; a1 = A1 / A0; a2 = A2 / A0;
+    }
+
+    static double clampF (double f, double sr) { return juce::jlimit (5.0, sr * 0.49, f); }
+
+    void makeHighPass (double sr, double f, double q)
+    {
+        const double w = juce::MathConstants<double>::twoPi * clampF (f, sr) / sr;
+        const double c = std::cos (w), al = std::sin (w) / (2.0 * q);
+        setNormalised ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
+    }
+    void makeLowPass (double sr, double f, double q)
+    {
+        const double w = juce::MathConstants<double>::twoPi * clampF (f, sr) / sr;
+        const double c = std::cos (w), al = std::sin (w) / (2.0 * q);
+        setNormalised ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
+    }
+    void makePeak (double sr, double f, double q, double gainDb)
+    {
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double w = juce::MathConstants<double>::twoPi * clampF (f, sr) / sr;
+        const double c = std::cos (w), al = std::sin (w) / (2.0 * q);
+        setNormalised (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+    }
+    void makeLowShelf (double sr, double f, double gainDb)
+    {
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double w = juce::MathConstants<double>::twoPi * clampF (f, sr) / sr;
+        const double c = std::cos (w), s = std::sin (w);
+        const double al = s / 2.0 * std::sqrt (2.0); // S = 1
+        const double sq = 2.0 * std::sqrt (A) * al;
+        setNormalised (A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sq),
+                       (A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq);
+    }
+    void makeHighShelf (double sr, double f, double gainDb)
+    {
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double w = juce::MathConstants<double>::twoPi * clampF (f, sr) / sr;
+        const double c = std::cos (w), s = std::sin (w);
+        const double al = s / 2.0 * std::sqrt (2.0);
+        const double sq = 2.0 * std::sqrt (A) * al;
+        setNormalised (A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sq),
+                       (A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq);
+    }
+};
+
+//==============================================================================
+// Einstellungen eines Mixer-Slots
+//==============================================================================
+struct SlotSettings
+{
+    float gain      = 1.0f;     // linear, inkl. Blend-Gewicht
+    float pan       = 0.0f;     // -1..+1
+    bool  invert    = false;    // Polarität
+    float delayMs   = 0.0f;     // Phasen-/Zeitversatz
+    float lowCut    = 20.0f;    // Hz (<= 20 = aus)
+    float highCut   = 20000.0f; // Hz (>= 20000 = aus)
+    float lowGain   = 0.0f;     // dB, Low-Shelf 120 Hz
+    float midFreq   = 1000.0f;  // Hz
+    float midGain   = 0.0f;     // dB, Peak
+    float highGain  = 0.0f;     // dB, High-Shelf 6 kHz
+    float resFreq   = 100.0f;   // Hz
+    float resGain   = 0.0f;     // dB, Resonanz-Peak (Q hoch)
+};
+
+namespace IRDsp
+{
+    // Mono-IR auf neue Samplerate bringen (mit Anti-Aliasing beim Heruntertakten)
+    inline juce::AudioBuffer<float> resampleMono (const juce::AudioBuffer<float>& src, double srcRate, double dstRate)
+    {
+        if (src.getNumSamples() == 0 || std::abs (srcRate - dstRate) < 0.5)
+            return src;
+
+        const double ratio = srcRate / dstRate;
+        juce::AudioBuffer<float> padded (1, src.getNumSamples() + 16);
+        padded.clear();
+        padded.copyFrom (0, 0, src, 0, 0, src.getNumSamples());
+
+        if (ratio > 1.0) // Downsampling -> vorher tiefpassfiltern
+        {
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                Biquad lp; lp.makeLowPass (srcRate, dstRate * 0.45, 0.7071);
+                auto* d = padded.getWritePointer (0);
+                for (int i = 0; i < padded.getNumSamples(); ++i) d[i] = lp.process (d[i]);
+            }
+        }
+
+        const int outLen = (int) std::ceil (src.getNumSamples() / ratio);
+        juce::AudioBuffer<float> out (1, juce::jmax (1, outLen));
+        juce::LagrangeInterpolator interp;
+        interp.reset();
+        interp.process (ratio, padded.getReadPointer (0), out.getWritePointer (0), out.getNumSamples());
+        return out;
+    }
+
+    // Einen Slot rendern: Versatz, Polarität, 5-Band-EQ, Resonanz, Gain -> dest (mono, überschrieben)
+    inline void renderSlot (const float* ir, int irLen, double sr, const SlotSettings& s, float* dest, int outLen)
+    {
+        std::fill (dest, dest + outLen, 0.0f);
+
+        // Zeitversatz (fraktional, lineare Interpolation)
+        const double d = juce::jmax (0.0, (double) s.delayMs * 0.001 * sr);
+        const int di = (int) d;
+        const float fr = (float) (d - di);
+        for (int n = di; n < outLen; ++n)
+        {
+            const int m = n - di;
+            const float a = (m < irLen) ? ir[m] : 0.0f;
+            const float b = (m - 1 >= 0 && m - 1 < irLen) ? ir[m - 1] : 0.0f;
+            dest[n] = (1.0f - fr) * a + fr * b;
+        }
+
+        auto run = [dest, outLen] (Biquad& f)
+        {
+            f.reset();
+            for (int n = 0; n < outLen; ++n) dest[n] = f.process (dest[n]);
+        };
+
+        Biquad f;
+        if (s.lowCut > 20.5f)                                    { f.makeHighPass (sr, s.lowCut, 0.7071); run (f); }
+        if (s.highCut < 19900.0f && s.highCut < sr * 0.48)       { f.makeLowPass  (sr, s.highCut, 0.7071); run (f); }
+        if (std::abs (s.lowGain)  > 0.01f)                       { f.makeLowShelf (sr, 120.0, s.lowGain);   run (f); }
+        if (std::abs (s.midGain)  > 0.01f)                       { f.makePeak     (sr, s.midFreq, 0.9, s.midGain); run (f); }
+        if (std::abs (s.highGain) > 0.01f)                       { f.makeHighShelf(sr, juce::jmin (6000.0, sr * 0.4), s.highGain); run (f); }
+        if (std::abs (s.resGain)  > 0.01f)                       { f.makePeak     (sr, s.resFreq, 3.0, s.resGain); run (f); }
+
+        const float g = s.gain * (s.invert ? -1.0f : 1.0f);
+        juce::FloatVectorOperations::multiply (dest, g, outLen);
+    }
+
+    inline void applyFadeOut (juce::AudioBuffer<float>& buf, double sr)
+    {
+        const int len = buf.getNumSamples();
+        const int fade = juce::jmin (len / 4, (int) (0.010 * sr));
+        if (fade <= 1) return;
+        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        {
+            auto* d = buf.getWritePointer (ch);
+            for (int i = 0; i < fade; ++i)
+            {
+                const float t = (float) i / (float) fade;
+                d[len - fade + i] *= 0.5f * (1.0f + std::cos (t * juce::MathConstants<float>::pi));
+            }
+        }
+    }
+
+    // Blend-Pad: Knotenpositionen (normiert 0..1) auf einem Fünfeck
+    inline juce::Point<float> padNode (int i)
+    {
+        const float a = -juce::MathConstants<float>::halfPi + (float) i * juce::MathConstants<float>::twoPi / 5.0f;
+        return { 0.5f + 0.38f * std::cos (a), 0.5f + 0.38f * std::sin (a) };
+    }
+}
+
+//==============================================================================
+// "Dynamic Speaker": vereinfachte, pegelabhängige Lautsprecher-Emulation.
+// Hüllkurve steuert Resonanz-Kompression im Bass, HF-Verdichtung (Cone-Breakup)
+// und eine weiche Auslenkungs-Sättigung. Läuft VOR der Faltung.
+// (Annäherung – keine Nachbildung der proprietären ML-basierten IRDX-Technologie.)
+//==============================================================================
+class DynamicSpeaker
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        attack  = (float) std::exp (-1.0 / (0.002 * sr));
+        release = (float) std::exp (-1.0 / (0.120 * sr));
+        reset();
+    }
+
+    void reset()
+    {
+        env = 0.0f;
+        for (auto& f : res) f.reset();
+        for (auto& f : hf)  f.reset();
+    }
+
+    void process (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept
+    {
+        if (amount <= 0.001f) return;
+        constexpr int chunk = 32;
+        const int nch = juce::jmin (2, buf.getNumChannels());
+        const float drive = 1.0f + amount * 3.0f;
+
+        for (int start = 0; start < numSamples; start += chunk)
+        {
+            const int len = juce::jmin (chunk, numSamples - start);
+
+            // Hüllkurve (Peak-Follower über beide Kanäle)
+            for (int i = 0; i < len; ++i)
+            {
+                float x = 0.0f;
+                for (int ch = 0; ch < nch; ++ch) x = juce::jmax (x, std::abs (buf.getSample (ch, start + i)));
+                const float c = x > env ? attack : release;
+                env = c * env + (1.0f - c) * x;
+            }
+
+            const float exc = juce::jlimit (0.0f, 1.0f, env * drive);              // "Auslenkung"
+            const double resGain = amount * (3.0 - 9.0 * exc);                    // leise: Bump, laut: Bass-Kompression
+            const double resF    = 100.0 * (1.0 - 0.18 * exc);                    // Resonanz wandert nach unten
+            const double hfGain  = -amount * 6.0 * exc;                           // Breakup/Verdichtung oben
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                res[ch].makePeak (sr, resF, 1.6, resGain);
+                hf[ch].makeHighShelf (sr, juce::jmin (3500.0, sr * 0.4), hfGain);
+            }
+
+            const float d = 1.0f + amount * 2.0f;
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                auto* p = buf.getWritePointer (ch, start);
+                for (int i = 0; i < len; ++i)
+                {
+                    float y = hf[ch].process (res[ch].process (p[i]));
+                    const float sat = std::tanh (d * y) / d;
+                    p[i] = y + amount * (sat - y);
+                }
+            }
+        }
+    }
+
+private:
+    double sr = 48000.0;
+    float attack = 0.0f, release = 0.0f, env = 0.0f;
+    Biquad res[2], hf[2];
+};

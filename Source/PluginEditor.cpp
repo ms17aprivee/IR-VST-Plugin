@@ -1,0 +1,935 @@
+#include "PluginEditor.h"
+
+using namespace juce;
+namespace C = Colours_;
+
+static Font uiFont (float h, bool bold = false)
+{
+    return Font (FontOptions (h, bold ? Font::bold : Font::plain));
+}
+
+static void drawPanel (Graphics& g, Rectangle<int> r, const String& title)
+{
+    auto rf = r.toFloat().reduced (4.0f);
+    g.setColour (C::panel);
+    g.fillRoundedRectangle (rf, 6.0f);
+    g.setColour (C::outline);
+    g.drawRoundedRectangle (rf, 6.0f, 1.0f);
+    if (title.isNotEmpty())
+    {
+        g.setColour (C::textDim);
+        g.setFont (uiFont (11.0f, true));
+        g.drawText (title, rf.reduced (12.0f, 6.0f).removeFromTop (16.0f), Justification::centredLeft);
+    }
+}
+
+//==============================================================================
+IRLookAndFeel::IRLookAndFeel()
+{
+    setColour (ResizableWindow::backgroundColourId, C::bg);
+    setColour (Slider::textBoxTextColourId, C::text);
+    setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
+    setColour (Slider::rotarySliderFillColourId, C::accent);
+    setColour (Label::textColourId, C::text);
+    setColour (TextButton::buttonColourId, C::panelHi);
+    setColour (TextButton::buttonOnColourId, C::accent);
+    setColour (TextButton::textColourOffId, C::text);
+    setColour (TextButton::textColourOnId, Colour (0xff1a1a1a));
+    setColour (ToggleButton::textColourId, C::text);
+    setColour (ToggleButton::tickColourId, C::accent);
+    setColour (TextEditor::backgroundColourId, C::bg);
+    setColour (TextEditor::outlineColourId, C::outline);
+    setColour (TextEditor::focusedOutlineColourId, C::accent);
+    setColour (TextEditor::textColourId, C::text);
+    setColour (ListBox::backgroundColourId, C::bg);
+    setColour (ListBox::outlineColourId, C::outline);
+    setColour (ScrollBar::thumbColourId, C::outline);
+    setColour (PopupMenu::backgroundColourId, C::panel);
+    setColour (PopupMenu::textColourId, C::text);
+    setColour (PopupMenu::highlightedBackgroundColourId, C::accent);
+    setColour (PopupMenu::highlightedTextColourId, Colours::black);
+    setColour (CaretComponent::caretColourId, C::accent);
+}
+
+void IRLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float start, float end, Slider& s)
+{
+    const auto bounds = Rectangle<int> (x, y, w, h).toFloat().reduced (4.0f);
+    const float radius = jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    const auto centre = bounds.getCentre();
+    const float angle = start + pos * (end - start);
+    const auto fill = s.findColour (Slider::rotarySliderFillColourId);
+
+    // Körper
+    g.setColour (C::bg);
+    g.fillEllipse (Rectangle<float> (radius * 1.5f, radius * 1.5f).withCentre (centre));
+    g.setColour (C::panelHi);
+    g.drawEllipse (Rectangle<float> (radius * 1.5f, radius * 1.5f).withCentre (centre), 1.5f);
+
+    // Bahn
+    Path track;
+    track.addCentredArc (centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, start, end, true);
+    g.setColour (C::outline);
+    g.strokePath (track, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
+
+    // Wert (bipolar ab Mitte, falls Bereich symmetrisch)
+    const bool bipolar = s.getMinimum() < 0.0 && std::abs (s.getMinimum() + s.getMaximum()) < 1.0e-6;
+    const float from = bipolar ? (start + end) * 0.5f : start;
+    Path val;
+    val.addCentredArc (centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, jmin (from, angle), jmax (from, angle), true);
+    g.setColour (fill);
+    g.strokePath (val, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
+
+    // Zeiger
+    const float r1 = radius * 0.25f, r2 = radius * 0.68f;
+    g.setColour (C::text);
+    g.drawLine (centre.x + r1 * std::sin (angle), centre.y - r1 * std::cos (angle),
+                centre.x + r2 * std::sin (angle), centre.y - r2 * std::cos (angle), 2.2f);
+}
+
+void IRLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                                      Slider::SliderStyle, Slider& s)
+{
+    const auto r = Rectangle<int> (x, y, w, h).toFloat();
+    const auto track = r.withSizeKeepingCentre (r.getWidth(), 6.0f);
+    g.setColour (C::bg);
+    g.fillRoundedRectangle (track, 3.0f);
+    g.setColour (s.findColour (Slider::rotarySliderFillColourId));
+    g.fillRoundedRectangle (track.withRight (pos), 3.0f);
+    g.setColour (C::text);
+    g.fillRoundedRectangle (Rectangle<float> (6.0f, 16.0f).withCentre ({ pos, r.getCentreY() }), 2.0f);
+}
+
+void IRLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
+{
+    auto r = b.getLocalBounds().toFloat().reduced (1.0f);
+    auto c = b.getToggleState() ? b.findColour (TextButton::buttonOnColourId) : b.findColour (TextButton::buttonColourId);
+    if (over) c = c.brighter (0.12f);
+    if (down) c = c.darker (0.15f);
+    g.setColour (c);
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (C::outline);
+    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+}
+
+void IRLookAndFeel::drawToggleButton (Graphics& g, ToggleButton& b, bool over, bool)
+{
+    auto r = b.getLocalBounds().toFloat();
+    auto box = r.removeFromLeft (r.getHeight()).reduced (4.0f);
+    g.setColour (over ? C::panelHi.brighter (0.1f) : C::panelHi);
+    g.fillRoundedRectangle (box, 3.0f);
+    if (b.getToggleState())
+    {
+        g.setColour (C::accent);
+        g.fillRoundedRectangle (box.reduced (3.0f), 2.0f);
+    }
+    g.setColour (C::text);
+    g.setFont (uiFont (12.0f));
+    g.drawText (b.getButtonText(), r.withTrimmedLeft (4.0f), Justification::centredLeft);
+}
+
+Font IRLookAndFeel::getTextButtonFont (TextButton&, int h)
+{
+    return uiFont (jmin (13.0f, (float) h * 0.55f), true);
+}
+
+//==============================================================================
+Knob::Knob (const String& name, Colour c)
+{
+    slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle (Slider::TextBoxBelow, false, 76, 16);
+    slider.setColour (Slider::rotarySliderFillColourId, c);
+    slider.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    slider.setRotaryParameters (MathConstants<float>::pi * 1.25f, MathConstants<float>::pi * 2.75f, true);
+    label.setText (name, dontSendNotification);
+    label.setJustificationType (Justification::centred);
+    label.setFont (uiFont (10.5f, true));
+    label.setColour (Label::textColourId, C::textDim);
+    addAndMakeVisible (slider);
+    addAndMakeVisible (label);
+}
+
+void Knob::resized()
+{
+    auto r = getLocalBounds();
+    label.setBounds (r.removeFromTop (14));
+    slider.setBounds (r);
+}
+
+void Knob::attach (AudioProcessorValueTreeState& s, const String& id)
+{
+    att.reset();
+    att = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+}
+
+//==============================================================================
+std::vector<float> ResponseView::analyse (const AudioBuffer<float>& ir, double rate)
+{
+    constexpr int order = 14, size = 1 << order;
+    std::vector<float> data ((size_t) size * 2, 0.0f);
+    const int n = jmin (size, ir.getNumSamples());
+    if (n == 0) return {};
+    std::copy (ir.getReadPointer (0), ir.getReadPointer (0) + n, data.begin());
+
+    dsp::FFT fft (order);
+    fft.performFrequencyOnlyForwardTransform (data.data());
+
+    std::vector<float> out ((size_t) numPoints);
+    const double binHz = rate / size;
+    for (int p = 0; p < numPoints; ++p)
+    {
+        const double f = 20.0 * std::pow (1000.0, (double) p / (numPoints - 1)); // 20 Hz..20 kHz
+        int b0 = (int) (f * std::pow (2.0, -1.0 / 12.0) / binHz);
+        int b1 = (int) (f * std::pow (2.0,  1.0 / 12.0) / binHz);
+        b0 = jlimit (1, size / 2 - 1, b0);
+        b1 = jlimit (b0, size / 2 - 1, b1);
+        double pw = 0.0;
+        for (int b = b0; b <= b1; ++b) pw += (double) data[(size_t) b] * data[(size_t) b];
+        pw /= (b1 - b0 + 1);
+        out[(size_t) p] = (float) (10.0 * std::log10 (pw + 1.0e-12));
+    }
+    return out;
+}
+
+void ResponseView::setCurves (const AudioBuffer<float>* combined, const AudioBuffer<float>* slot, Colour c, double rate)
+{
+    combinedDb = combined != nullptr ? analyse (*combined, rate) : std::vector<float>();
+    slotDb     = slot != nullptr     ? analyse (*slot, rate)     : std::vector<float>();
+    slotColour = c;
+    repaint();
+}
+
+void ResponseView::setPreview (const AudioBuffer<float>* ir, double rate)
+{
+    previewDb = ir != nullptr ? analyse (*ir, rate) : std::vector<float>();
+    repaint();
+}
+
+Path ResponseView::makePath (const std::vector<float>& db, Rectangle<float> a, float ref) const
+{
+    Path p;
+    for (int i = 0; i < (int) db.size(); ++i)
+    {
+        const float x = a.getX() + a.getWidth() * (float) i / (float) (db.size() - 1);
+        const float v = jlimit (-42.0f, 6.0f, db[(size_t) i] - ref);
+        const float y = jmap (v, 6.0f, -42.0f, a.getY(), a.getBottom());
+        if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+    }
+    return p;
+}
+
+void ResponseView::paint (Graphics& g)
+{
+    auto a = getLocalBounds().toFloat().reduced (8.0f, 4.0f).withTrimmedLeft (24.0f).withTrimmedBottom (14.0f);
+    g.setColour (C::bg);
+    g.fillRoundedRectangle (a.expanded (2.0f), 4.0f);
+
+    g.setFont (uiFont (9.5f));
+    const float freqs[] = { 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+    for (float f : freqs)
+    {
+        const float x = a.getX() + a.getWidth() * (float) (std::log10 (f / 20.0) / 3.0);
+        g.setColour (C::outline.withAlpha (0.6f));
+        g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
+        g.setColour (C::textDim);
+        g.drawText (f >= 1000 ? String (f / 1000, 0) + "k" : String ((int) f), (int) x - 15, (int) a.getBottom() + 1, 30, 12, Justification::centred);
+    }
+    for (int d = 0; d >= -42; d -= 6)
+    {
+        const float y = jmap ((float) d, 6.0f, -42.0f, a.getY(), a.getBottom());
+        g.setColour (C::outline.withAlpha (d == 0 ? 1.0f : 0.5f));
+        g.drawHorizontalLine ((int) y, a.getX(), a.getRight());
+        g.setColour (C::textDim);
+        g.drawText (String (d), (int) a.getX() - 26, (int) y - 6, 22, 12, Justification::centredRight);
+    }
+
+    auto refOf = [] (const std::vector<float>& v) { return v.empty() ? 0.0f : *std::max_element (v.begin(), v.end()); };
+
+    if (! previewDb.empty())
+    {
+        auto p = makePath (previewDb, a, refOf (previewDb));
+        Path dashed;
+        const float dashes[] = { 4.0f, 4.0f };
+        PathStrokeType (1.5f).createDashedStroke (dashed, p, dashes, 2);
+        g.setColour (C::text.withAlpha (0.55f));
+        g.fillPath (dashed);
+    }
+    if (! combinedDb.empty())
+    {
+        auto p = makePath (combinedDb, a, refOf (combinedDb));
+        Path fill (p);
+        fill.lineTo (a.getRight(), a.getBottom());
+        fill.lineTo (a.getX(), a.getBottom());
+        fill.closeSubPath();
+        g.setGradientFill (ColourGradient (C::accent.withAlpha (0.35f), 0, a.getY(), C::accent.withAlpha (0.02f), 0, a.getBottom(), false));
+        g.fillPath (fill);
+        g.setColour (C::accent);
+        g.strokePath (p, PathStrokeType (2.0f));
+    }
+    if (! slotDb.empty())
+    {
+        g.setColour (slotColour.withAlpha (0.9f));
+        g.strokePath (makePath (slotDb, a, refOf (slotDb)), PathStrokeType (1.3f));
+    }
+
+    if (combinedDb.empty() && previewDb.empty())
+    {
+        g.setColour (C::textDim);
+        g.setFont (uiFont (13.0f));
+        g.drawText ("Kein IR geladen", a, Justification::centred);
+    }
+}
+
+//==============================================================================
+BlendPad::BlendPad (IRBlendAudioProcessor& p)
+    : proc (p),
+      xAtt (*p.apvts.getParameter ("padX"), [this] (float v) { x = v; repaint(); }),
+      yAtt (*p.apvts.getParameter ("padY"), [this] (float v) { y = v; repaint(); })
+{
+    xAtt.sendInitialUpdate();
+    yAtt.sendInitialUpdate();
+}
+
+Rectangle<float> BlendPad::padArea() const
+{
+    const auto b = getLocalBounds().toFloat().reduced (10.0f);
+    const float s = jmin (b.getWidth(), b.getHeight());
+    return b.withSizeKeepingCentre (s, s);
+}
+
+void BlendPad::paint (Graphics& g)
+{
+    const auto a = padArea();
+    const bool padMode = proc.apvts.getRawParameterValue ("padMode")->load() > 0.5f;
+    const auto w = proc.getPadWeights();
+    auto toPx = [a] (Point<float> n) { return Point<float> (a.getX() + n.x * a.getWidth(), a.getY() + n.y * a.getHeight()); };
+
+    g.setColour (C::bg);
+    g.fillEllipse (a);
+    g.setColour (C::outline);
+    for (float r : { 0.15f, 0.30f, 0.45f })
+        g.drawEllipse (Rectangle<float> (a.getWidth() * r * 2, a.getHeight() * r * 2).withCentre (a.getCentre()), 1.0f);
+
+    Path penta;
+    for (int i = 0; i < IDs::numSlots; ++i)
+    {
+        const auto p = toPx (IRDsp::padNode (i));
+        if (i == 0) penta.startNewSubPath (p); else penta.lineTo (p);
+    }
+    penta.closeSubPath();
+    g.setColour (C::outline.brighter (0.2f));
+    g.strokePath (penta, PathStrokeType (1.0f));
+
+    const auto puck = toPx ({ x, y });
+
+    for (int i = 0; i < IDs::numSlots; ++i)
+    {
+        const auto p = toPx (IRDsp::padNode (i));
+        const bool has = proc.slotHasIR (i);
+        const auto col = C::slot (i).withAlpha (has ? 1.0f : 0.25f);
+
+        if (padMode && w[(size_t) i] > 0.0f)
+        {
+            g.setColour (col.withAlpha (0.25f + 0.75f * w[(size_t) i]));
+            g.drawLine (Line<float> (puck, p), 1.0f + 5.0f * w[(size_t) i]);
+        }
+
+        const float r = 11.0f + 14.0f * (padMode ? w[(size_t) i] : (has ? 0.4f : 0.0f));
+        g.setColour (col.withAlpha (has ? 0.25f : 0.1f));
+        g.fillEllipse (Rectangle<float> (r * 2, r * 2).withCentre (p));
+        g.setColour (col);
+        g.drawEllipse (Rectangle<float> (r * 2, r * 2).withCentre (p), proc.selectedSlot == i ? 2.5f : 1.2f);
+        g.setFont (uiFont (13.0f, true));
+        g.drawText (String (i + 1), Rectangle<float> (24, 18).withCentre (p), Justification::centred);
+
+        if (has)
+        {
+            g.setFont (uiFont (10.0f));
+            g.setColour (C::textDim);
+            const auto dir = (p - a.getCentre()) / (a.getWidth() * 0.38f);
+            auto lbl = Rectangle<float> (120, 14).withCentre (p + dir * (r + 14.0f))
+                           .constrainedWithin (getLocalBounds().toFloat().reduced (2.0f));
+            String txt = proc.getSlotName (i);
+            if (padMode) txt << "  " << String (roundToInt (w[(size_t) i] * 100.0f)) << "%";
+            g.drawFittedText (txt, lbl.toNearestInt(), Justification::centred, 1);
+        }
+    }
+
+    if (padMode)
+    {
+        g.setColour (Colours::white.withAlpha (0.12f));
+        g.fillEllipse (Rectangle<float> (30, 30).withCentre (puck));
+        g.setColour (Colours::white);
+        g.fillEllipse (Rectangle<float> (14, 14).withCentre (puck));
+        g.setColour (C::accent);
+        g.drawEllipse (Rectangle<float> (14, 14).withCentre (puck), 2.0f);
+    }
+    else
+    {
+        g.setColour (C::textDim);
+        g.setFont (uiFont (12.0f));
+        g.drawText (juce::String (juce::CharPointer_UTF8 ("Fader-Modus: Pegel \xc3\xbc""ber die Slot-Fader")), a.withSizeKeepingCentre (a.getWidth(), 20), Justification::centred);
+    }
+}
+
+void BlendPad::setFromMouse (Point<float> m)
+{
+    const auto a = padArea();
+    const float nx = jlimit (0.0f, 1.0f, (m.x - a.getX()) / a.getWidth());
+    const float ny = jlimit (0.0f, 1.0f, (m.y - a.getY()) / a.getHeight());
+    xAtt.setValueAsPartOfGesture (nx);
+    yAtt.setValueAsPartOfGesture (ny);
+}
+
+void BlendPad::mouseDown (const MouseEvent& e)
+{
+    const auto a = padArea();
+    for (int i = 0; i < IDs::numSlots; ++i)
+    {
+        const auto n = IRDsp::padNode (i);
+        const Point<float> p (a.getX() + n.x * a.getWidth(), a.getY() + n.y * a.getHeight());
+        if (p.getDistanceFrom (e.position) < 14.0f && onNodeClicked)
+        {
+            onNodeClicked (i);
+            if (! e.mods.isShiftDown()) return;
+        }
+    }
+    if (proc.apvts.getRawParameterValue ("padMode")->load() < 0.5f) return;
+    dragging = true;
+    xAtt.beginGesture();
+    yAtt.beginGesture();
+    setFromMouse (e.position);
+}
+
+void BlendPad::mouseDrag (const MouseEvent& e)
+{
+    if (dragging) setFromMouse (e.position);
+}
+
+void BlendPad::mouseUp (const MouseEvent&)
+{
+    if (! dragging) return;
+    dragging = false;
+    xAtt.endGesture();
+    yAtt.endGesture();
+}
+
+//==============================================================================
+SlotStrip::SlotStrip (IRBlendAudioProcessor& p, int i) : proc (p), index (i)
+{
+    loadButton.onClick  = [this] { if (onLoad) onLoad (index); };
+    clearButton.onClick = [this] { proc.clearSlot (index); if (onSelect) onSelect (index); };
+    loadButton.setColour (TextButton::buttonColourId, C::bg);
+    onButton.setClickingTogglesState (true);
+    polButton.setClickingTogglesState (true);
+    onButton.setColour (TextButton::buttonOnColourId, C::slot (i));
+    polButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Polarit\xc3\xa4t invertieren")));
+
+    level.setSliderStyle (Slider::LinearHorizontal);
+    level.setTextBoxStyle (Slider::TextBoxRight, false, 66, 18);
+    level.setColour (Slider::rotarySliderFillColourId, C::slot (i));
+    level.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+
+    for (Component* c : { (Component*) &loadButton, (Component*) &clearButton, (Component*) &onButton, (Component*) &polButton, (Component*) &level })
+        addAndMakeVisible (c);
+
+    levelAtt = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (p.apvts, IDs::slot (i, "level"), level);
+    onAtt    = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, IDs::slot (i, "on"), onButton);
+    polAtt   = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, IDs::slot (i, "pol"), polButton);
+}
+
+void SlotStrip::refresh (bool selected, float w)
+{
+    isSelected = selected;
+    weight = w;
+    loadButton.setButtonText (proc.slotHasIR (index) ? proc.getSlotName (index) : "+  IR laden...");
+    repaint();
+}
+
+void SlotStrip::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (4.0f);
+    g.setColour (isSelected ? C::panelHi : C::panel);
+    g.fillRoundedRectangle (r, 6.0f);
+    g.setColour (isSelected ? C::slot (index) : C::outline);
+    g.drawRoundedRectangle (r, 6.0f, isSelected ? 2.0f : 1.0f);
+    g.setColour (C::slot (index));
+    g.fillRoundedRectangle (r.removeFromTop (4.0f).reduced (8.0f, 0.0f), 2.0f);
+
+    auto head = getLocalBounds().reduced (14, 10).removeFromTop (18);
+    g.setFont (uiFont (12.0f, true));
+    g.drawText ("SLOT " + String (index + 1), head, Justification::centredLeft);
+    g.setColour (C::textDim);
+    g.setFont (uiFont (11.0f));
+    if (proc.slotHasIR (index))
+        g.drawText (String (roundToInt (weight * 100.0f)) + (proc.apvts.getRawParameterValue ("padMode")->load() > 0.5f ? "% Blend" : ""),
+                    head, Justification::centredRight);
+
+    // Gewichtsbalken
+    auto bar = getLocalBounds().reduced (14, 0).removeFromBottom (14).withTrimmedBottom (8).toFloat();
+    g.setColour (C::bg);
+    g.fillRoundedRectangle (bar, 2.0f);
+    g.setColour (C::slot (index).withAlpha (0.8f));
+    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, weight)), 2.0f);
+}
+
+void SlotStrip::resized()
+{
+    auto r = getLocalBounds().reduced (12, 10);
+    r.removeFromTop (22);
+    auto row = r.removeFromTop (28);
+    clearButton.setBounds (row.removeFromRight (26));
+    row.removeFromRight (4);
+    loadButton.setBounds (row);
+    r.removeFromTop (6);
+    row = r.removeFromTop (24);
+    onButton.setBounds (row.removeFromLeft (44));
+    row.removeFromLeft (4);
+    polButton.setBounds (row.removeFromLeft (30));
+    r.removeFromTop (6);
+    level.setBounds (r.removeFromTop (26));
+}
+
+void SlotStrip::mouseDown (const MouseEvent&)
+{
+    if (onSelect) onSelect (index);
+}
+
+//==============================================================================
+SlotEditor::SlotEditor (IRBlendAudioProcessor& p) : proc (p)
+{
+    for (auto* k : { &lowCut, &low, &midF, &mid, &high, &highCut, &resF, &res, &pan, &delay })
+        addAndMakeVisible (k);
+    polButton.setClickingTogglesState (true);
+    addAndMakeVisible (polButton);
+    setSlot (0);
+}
+
+void SlotEditor::setSlot (int i)
+{
+    slot = i;
+    const auto c = C::slot (i);
+    struct { Knob* k; const char* id; } map[] = { { &lowCut, "lc" }, { &low, "low" }, { &midF, "midf" }, { &mid, "mid" },
+                                                 { &high, "high" }, { &highCut, "hc" }, { &resF, "resf" }, { &res, "res" },
+                                                 { &pan, "pan" }, { &delay, "delay" } };
+    for (auto& m : map)
+    {
+        m.k->slider.setColour (Slider::rotarySliderFillColourId, c);
+        m.k->attach (proc.apvts, IDs::slot (i, m.id));
+    }
+    polAtt.reset();
+    polAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, IDs::slot (i, "pol"), polButton);
+    polButton.setColour (TextButton::buttonOnColourId, c);
+    repaint();
+}
+
+void SlotEditor::paint (Graphics& g)
+{
+    drawPanel (g, getLocalBounds(), {});
+    auto head = getLocalBounds().reduced (16, 10).removeFromTop (20);
+    g.setColour (C::slot (slot));
+    g.fillEllipse (head.removeFromLeft (12).toFloat().withSizeKeepingCentre (10, 10));
+    head.removeFromLeft (8);
+    g.setColour (C::text);
+    g.setFont (uiFont (13.0f, true));
+    const auto name = proc.slotHasIR (slot) ? proc.getSlotName (slot) : String ("leer");
+    g.drawText ("SLOT " + String (slot + 1) + "  -  " + name, head, Justification::centredLeft);
+
+    // Gruppenbeschriftungen
+    g.setColour (C::textDim);
+    g.setFont (uiFont (10.0f, true));
+    auto r = getLocalBounds().reduced (12, 8);
+    r.removeFromTop (34);
+    g.drawText ("5-BAND EQ", r.removeFromTop (12), Justification::centredLeft);
+}
+
+void SlotEditor::resized()
+{
+    auto r = getLocalBounds().reduced (12, 8);
+    auto head = r.removeFromTop (28);
+    polButton.setBounds (head.removeFromRight (110).reduced (0, 2));
+    r.removeFromTop (18);
+
+    const int rowH = (r.getHeight() - 8) / 2;
+    auto row1 = r.removeFromTop (rowH);
+    r.removeFromTop (8);
+    auto row2 = r.removeFromTop (rowH);
+    const int kw = row1.getWidth() / 5;
+    for (auto* k : { &lowCut, &low, &midF, &mid, &high })     k->setBounds (row1.removeFromLeft (kw).reduced (2));
+    for (auto* k : { &highCut, &resF, &res, &pan, &delay })  k->setBounds (row2.removeFromLeft (kw).reduced (2));
+}
+
+//==============================================================================
+LibraryPanel::LibraryPanel (IRBlendAudioProcessor& p) : proc (p)
+{
+    folderButton.onClick = [this]
+    {
+        chooser = std::make_unique<FileChooser> (juce::String (juce::CharPointer_UTF8 ("IR-Ordner w\xc3\xa4hlen")), proc.library.getRootFolder());
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories, [this] (const FileChooser& fc)
+        {
+            if (fc.getResult().isDirectory())
+            {
+                proc.library.setRootFolder (fc.getResult());
+                refreshList();
+            }
+        });
+    };
+    rescanButton.onClick = [this] { proc.library.rescan(); refreshList(); };
+
+    search.setTextToShowWhenEmpty ("Suchen (z.B. V30 SM57)", C::textDim);
+    search.onTextChange = [this] { refreshList(); };
+
+    auto setFilter = [this] (IRLibrary::Filter f) { filter = f; refreshList(); };
+    allButton.onClick    = [=] { setFilter (IRLibrary::Filter::all); };
+    favButton.onClick    = [=] { setFilter (IRLibrary::Filter::favourites); };
+    recentButton.onClick = [=] { setFilter (IRLibrary::Filter::recent); };
+    for (auto* b : { &allButton, &favButton, &recentButton })
+    {
+        b->setRadioGroupId (101);
+        b->setClickingTogglesState (true);
+    }
+    allButton.setToggleState (true, dontSendNotification);
+    hideDup.onClick = [this] { refreshList(); };
+
+    list.setRowHeight (24);
+    list.setColour (ListBox::backgroundColourId, C::bg);
+
+    prevButton.onClick = [this] { step (-1); };
+    nextButton.onClick = [this] { step (1); };
+    loadButton.onClick = [this] { if (auto f = getSelectedFile(); f.existsAsFile() && onLoadRequest) onLoadRequest (f); };
+    countLabel.setColour (Label::textColourId, C::textDim);
+    countLabel.setFont (uiFont (11.0f));
+
+    for (Component* c : { (Component*) &folderButton, (Component*) &rescanButton, (Component*) &search, (Component*) &allButton,
+                          (Component*) &favButton, (Component*) &recentButton, (Component*) &hideDup, (Component*) &list,
+                          (Component*) &prevButton, (Component*) &nextButton, (Component*) &loadButton, (Component*) &countLabel })
+        addAndMakeVisible (c);
+
+    refreshList();
+}
+
+void LibraryPanel::refreshList()
+{
+    const auto selected = getSelectedFile();
+    rows = proc.library.getFiltered (search.getText(), filter, hideDup.getToggleState());
+    list.updateContent();
+    list.repaint();
+    int newRow = -1;
+    for (int i = 0; i < (int) rows.size(); ++i)
+        if (proc.library.get (rows[(size_t) i]).file == selected) { newRow = i; break; }
+    if (newRow >= 0) list.selectRow (newRow, false, true);
+    else             list.deselectAllRows();
+
+    const auto root = proc.library.getRootFolder();
+    countLabel.setText (root.isDirectory() ? String ((int) rows.size()) + " / " + String (proc.library.size()) + " IRs  -  " + root.getFileName()
+                                           : String (juce::String (juce::CharPointer_UTF8 ("Kein Ordner gew\xc3\xa4hlt"))), dontSendNotification);
+}
+
+File LibraryPanel::getSelectedFile() const
+{
+    const int r = list.getSelectedRow();
+    if (! isPositiveAndBelow (r, (int) rows.size())) return {};
+    return proc.library.get (rows[(size_t) r]).file;
+}
+
+void LibraryPanel::step (int delta)
+{
+    if (rows.empty()) return;
+    const int r = jlimit (0, (int) rows.size() - 1, list.getSelectedRow() + delta);
+    list.selectRow (r);
+}
+
+void LibraryPanel::paint (Graphics& g)
+{
+    drawPanel (g, getLocalBounds(), "IR LIBRARY");
+}
+
+void LibraryPanel::resized()
+{
+    auto r = getLocalBounds().reduced (14, 10);
+    r.removeFromTop (22);
+    auto row = r.removeFromTop (26);
+    rescanButton.setBounds (row.removeFromRight (50));
+    row.removeFromRight (6);
+    folderButton.setBounds (row);
+    r.removeFromTop (6);
+    search.setBounds (r.removeFromTop (26));
+    r.removeFromTop (6);
+    row = r.removeFromTop (24);
+    const int bw = row.getWidth() / 3;
+    allButton.setBounds (row.removeFromLeft (bw).reduced (1, 0));
+    favButton.setBounds (row.removeFromLeft (bw).reduced (1, 0));
+    recentButton.setBounds (row.reduced (1, 0));
+    r.removeFromTop (4);
+    hideDup.setBounds (r.removeFromTop (22));
+    r.removeFromTop (4);
+
+    auto bottom = r.removeFromBottom (28);
+    prevButton.setBounds (bottom.removeFromLeft (32));
+    bottom.removeFromLeft (4);
+    nextButton.setBounds (bottom.removeFromLeft (32));
+    bottom.removeFromLeft (6);
+    loadButton.setBounds (bottom);
+    countLabel.setBounds (r.removeFromBottom (20));
+    r.removeFromBottom (4);
+    list.setBounds (r);
+}
+
+void LibraryPanel::paintListBoxItem (int row, Graphics& g, int w, int h, bool selected)
+{
+    if (! isPositiveAndBelow (row, (int) rows.size())) return;
+    const auto& e = proc.library.get (rows[(size_t) row]);
+    if (selected)
+    {
+        g.setColour (C::accent.withAlpha (0.22f));
+        g.fillRect (0, 0, w, h);
+        g.setColour (C::accent);
+        g.fillRect (0, 0, 3, h);
+    }
+    const bool fav = proc.library.isFavourite (e.file);
+    g.setColour (fav ? C::accent : C::outline);
+    g.setFont (uiFont (14.0f));
+    g.drawText (fav ? String (CharPointer_UTF8 ("\xe2\x98\x85")) : String (CharPointer_UTF8 ("\xe2\x98\x86")), 4, 0, 20, h, Justification::centred);
+
+    g.setColour (C::text);
+    g.setFont (uiFont (12.5f));
+    g.drawText (e.name, 28, 0, w - 32, h, Justification::centredLeft, true);
+    if (e.subFolder.isNotEmpty())
+    {
+        g.setColour (C::textDim);
+        g.setFont (uiFont (10.0f));
+        g.drawText (e.subFolder, 28, 0, w - 34, h, Justification::centredRight, true);
+    }
+}
+
+void LibraryPanel::listBoxItemClicked (int row, const MouseEvent& e)
+{
+    if (e.x < 26 && isPositiveAndBelow (row, (int) rows.size()))
+    {
+        proc.library.toggleFavourite (proc.library.get (rows[(size_t) row]).file);
+        if (filter == IRLibrary::Filter::favourites) refreshList();
+        list.repaint();
+    }
+}
+
+void LibraryPanel::listBoxItemDoubleClicked (int row, const MouseEvent&) { returnKeyPressed (row); }
+
+void LibraryPanel::returnKeyPressed (int row)
+{
+    if (isPositiveAndBelow (row, (int) rows.size()) && onLoadRequest)
+        onLoadRequest (proc.library.get (rows[(size_t) row]).file);
+}
+
+
+void LibraryPanel::selectedRowsChanged (int)
+{
+    if (onSelectionChanged) onSelectionChanged (getSelectedFile());
+}
+
+//==============================================================================
+IRBlendAudioProcessorEditor::IRBlendAudioProcessorEditor (IRBlendAudioProcessor& p)
+    : AudioProcessorEditor (&p), proc (p), library (p), pad (p), slotEditor (p)
+{
+    setLookAndFeel (&lnf);
+
+    inKnob.attach (p.apvts, "in");
+    dynKnob.attach (p.apvts, "dyn");
+    mixKnob.attach (p.apvts, "mix");
+    outKnob.attach (p.apvts, "out");
+    lenKnob.attach (p.apvts, "len");
+    dynKnob.slider.setColour (Slider::rotarySliderFillColourId, Colour (0xff3bc6c0));
+    for (auto* k : { &inKnob, &dynKnob, &mixKnob, &outKnob, &lenKnob }) addAndMakeVisible (k);
+
+    auditionButton.setClickingTogglesState (true);
+    auditionButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Ausgew\xc3\xa4hltes Library-IR solo anh\xc3\xb6ren, ohne den Blend zu ver\xc3\xa4ndern")));
+    auditionButton.onClick = [this] { proc.setAudition (auditionButton.getToggleState(), library.getSelectedFile()); };
+    exportButton.onClick = [this] { showExportMenu(); };
+    padModeButton.setClickingTogglesState (true);
+    padModeAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "padMode", padModeButton);
+    padModeButton.onStateChange = [this] { pad.repaint(); };
+
+    for (Component* c : { (Component*) &auditionButton, (Component*) &exportButton, (Component*) &padModeButton,
+                          (Component*) &library, (Component*) &pad, (Component*) &response, (Component*) &slotEditor })
+        addAndMakeVisible (c);
+
+    for (int i = 0; i < IDs::numSlots; ++i)
+    {
+        auto* s = strips.add (new SlotStrip (p, i));
+        s->onSelect = [this] (int idx) { selectSlot (idx); };
+        s->onLoad   = [this] (int idx) { selectSlot (idx); loadIntoSlotWithChooser (idx); };
+        addAndMakeVisible (s);
+    }
+
+    pad.onNodeClicked = [this] (int i) { selectSlot (i); };
+    library.onSelectionChanged = [this] (const File& f)
+    {
+        updatePreview (f);
+        if (auditionButton.getToggleState()) proc.setAudition (true, f);
+    };
+    library.onLoadRequest = [this] (const File& f)
+    {
+        if (proc.loadSlotFile (proc.selectedSlot, f))
+        {
+            if (auditionButton.getToggleState())
+            {
+                auditionButton.setToggleState (false, dontSendNotification);
+                proc.setAudition (false, {});
+            }
+            library.refreshList();
+        }
+    };
+
+    setSize (1240, 820);
+    selectSlot (proc.selectedSlot);
+    startTimerHz (25);
+}
+
+IRBlendAudioProcessorEditor::~IRBlendAudioProcessorEditor()
+{
+    stopTimer();
+    setLookAndFeel (nullptr);
+}
+
+void IRBlendAudioProcessorEditor::selectSlot (int i)
+{
+    proc.selectedSlot = i;
+    slotEditor.setSlot (i);
+    lastRenderCounter = -1; // Ansicht neu aufbauen
+}
+
+void IRBlendAudioProcessorEditor::loadIntoSlotWithChooser (int i)
+{
+    chooser = std::make_unique<FileChooser> (juce::String (juce::CharPointer_UTF8 ("IR f\xc3\xbcr Slot ")) + String (i + 1) + " laden", proc.library.getRootFolder(), "*.wav;*.aif;*.aiff");
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this, i] (const FileChooser& fc)
+    {
+        if (fc.getResult().existsAsFile())
+        {
+            if (! proc.loadSlotFile (i, fc.getResult()))
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Fehler", "Datei konnte nicht gelesen werden.");
+        }
+    });
+}
+
+void IRBlendAudioProcessorEditor::updatePreview (const File& f)
+{
+    if (f.existsAsFile() && proc.readIRFile (f, previewIR, previewRate))
+        response.setPreview (&previewIR, previewRate);
+    else
+        response.setPreview (nullptr, 48000.0);
+}
+
+void IRBlendAudioProcessorEditor::showExportMenu()
+{
+    PopupMenu m;
+    m.addSectionHeader ("Blend als WAV exportieren (mono, 24 Bit)");
+    for (int i = 0; i < (int) std::size (exportPresets); ++i)
+        m.addItem (i + 1, exportPresets[i].name);
+
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&exportButton), [this] (int r)
+    {
+        if (r <= 0) return;
+        const auto preset = exportPresets[r - 1];
+        const auto start = proc.library.getRootFolder().isDirectory() ? proc.library.getRootFolder()
+                                                                       : File::getSpecialLocation (File::userDocumentsDirectory);
+        chooser = std::make_unique<FileChooser> ("Blend exportieren", start.getChildFile ("IRBlend.wav"), "*.wav");
+        chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting, [this, preset] (const FileChooser& fc)
+        {
+            auto f = fc.getResult();
+            if (f == File()) return;
+            f = f.withFileExtension ("wav");
+            String err;
+            if (proc.exportBlend (f, preset, err))
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Export", "Gespeichert:\n" + f.getFullPathName());
+            else
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Export fehlgeschlagen", err);
+        });
+    });
+}
+
+void IRBlendAudioProcessorEditor::updateViews()
+{
+    const int sel = proc.selectedSlot;
+    const auto w = proc.getPadWeights();
+    for (int i = 0; i < IDs::numSlots; ++i)
+        strips[i]->refresh (i == sel, w[(size_t) i]);
+
+    const bool has = proc.getRenderedMono().getMagnitude (0, proc.getRenderedMono().getNumSamples()) > 0.0f;
+    const bool slotHas = proc.slotHasIR (sel) && proc.getSlotRendered (sel).getMagnitude (0, proc.getSlotRendered (sel).getNumSamples()) > 0.0f;
+    response.setCurves (has ? &proc.getRenderedMono() : nullptr,
+                        slotHas && ! proc.isAuditioning() ? &proc.getSlotRendered (sel) : nullptr,
+                        C::slot (sel), proc.getRenderRate());
+    pad.repaint();
+    slotEditor.repaint();
+}
+
+void IRBlendAudioProcessorEditor::timerCallback()
+{
+    if (proc.getRenderCounter() != lastRenderCounter)
+    {
+        lastRenderCounter = proc.getRenderCounter();
+        updateViews();
+    }
+}
+
+void IRBlendAudioProcessorEditor::paint (Graphics& g)
+{
+    g.fillAll (C::bg);
+
+    // Kopfzeile
+    auto t = topBar.toFloat().reduced (4.0f);
+    g.setGradientFill (ColourGradient (C::panelHi, 0, t.getY(), C::panel, 0, t.getBottom(), false));
+    g.fillRoundedRectangle (t, 6.0f);
+    g.setColour (C::outline);
+    g.drawRoundedRectangle (t, 6.0f, 1.0f);
+
+    auto title = topBar.reduced (22, 18).removeFromLeft (260);
+    g.setColour (C::text);
+    g.setFont (uiFont (26.0f, true));
+    g.drawText ("IRBLEND", title.removeFromTop (32), Justification::bottomLeft);
+    g.setColour (C::accent);
+    g.setFont (uiFont (12.0f, true));
+    g.drawText ("S T U D I O   -   IR LOADER & BLENDER", title, Justification::topLeft);
+
+    drawPanel (g, centerCol, "BLEND MIXER");
+    drawPanel (g, rightCol.withHeight (250), "FREQUENZGANG");
+
+    if (proc.isAuditioning())
+    {
+        g.setColour (C::accent);
+        g.setFont (uiFont (11.0f, true));
+        g.drawText ("AUDITION AKTIV - Blend umgangen", rightCol.withHeight (250).reduced (18, 10).removeFromTop (16), Justification::centredRight);
+    }
+}
+
+void IRBlendAudioProcessorEditor::resized()
+{
+    auto r = getLocalBounds().reduced (6);
+    topBar = r.removeFromTop (100);
+    leftCol = r.removeFromLeft (300);
+    bottomRow = r.removeFromBottom (170);
+    centerCol = r.removeFromLeft (380);
+    rightCol = r;
+
+    // Kopfzeile
+    auto tb = topBar.reduced (14, 8);
+    tb.removeFromLeft (270);
+    auto btns = tb.removeFromRight (170);
+    for (auto* k : { &inKnob, &dynKnob, &lenKnob, &mixKnob, &outKnob })
+        k->setBounds (tb.removeFromLeft (92));
+    auditionButton.setBounds (btns.removeFromTop (btns.getHeight() / 2).reduced (2, 4));
+    exportButton.setBounds (btns.reduced (2, 4));
+
+    library.setBounds (leftCol);
+
+    auto c = centerCol.reduced (8);
+    auto ch = c.removeFromTop (30);
+    padModeButton.setBounds (ch.removeFromRight (100).reduced (4, 4).translated (0, 2));
+    pad.setBounds (c);
+
+    response.setBounds (rightCol.withHeight (250).reduced (8).withTrimmedTop (24));
+    slotEditor.setBounds (rightCol.withTrimmedTop (250));
+
+    auto b = bottomRow;
+    const int sw = b.getWidth() / IDs::numSlots;
+    for (auto* s : strips) s->setBounds (b.removeFromLeft (sw));
+}
