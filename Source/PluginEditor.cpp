@@ -862,8 +862,23 @@ void IRBlendAudioProcessorEditor::updateViews()
     slotEditor.repaint();
 }
 
+// Unter Windows den Software-Renderer statt Direct2D verwenden (robuster in manchen Hosts/Grafiktreibern)
+void IRBlendAudioProcessorEditor::applyRenderer()
+{
+   #if JUCE_WINDOWS
+    if (auto* peer = getPeer())
+    {
+        const int sw = peer->getAvailableRenderingEngines().indexOf ("Software Renderer");
+        if (sw >= 0 && peer->getCurrentRenderingEngine() != sw)
+            peer->setCurrentRenderingEngine (sw);
+    }
+   #endif
+}
+
 void IRBlendAudioProcessorEditor::timerCallback()
 {
+    applyRenderer();
+
     if (proc.getRenderCounter() != lastRenderCounter)
     {
         lastRenderCounter = proc.getRenderCounter();
