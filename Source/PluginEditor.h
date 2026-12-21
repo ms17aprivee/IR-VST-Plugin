@@ -166,6 +166,8 @@ public:
 
 private:
     void timerCallback() override;
+    void parentHierarchyChanged() override { applyRenderer(); }
+    void applyRenderer();
     void selectSlot (int i);
     void loadIntoSlotWithChooser (int i);
     void updateViews();
