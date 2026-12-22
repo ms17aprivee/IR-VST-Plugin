@@ -409,12 +409,23 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
     if (std::find (active.begin(), active.end(), refSlot) == active.end())
         refSlot = active.front();
 
-    const int win    = (int) (0.020 * rate);   // 20 ms Analysefenster (Anschlag + frühe Reflexionen)
+    const int win    = (int) (0.030 * rate);   // 30 ms Analysefenster
     const int maxLag = (int) (0.005 * rate);   // Suchbereich +/- 5 ms
     const int len    = win + maxLag;
 
-    // Slot so rendern, wie er klingt (inkl. EQ), aber ohne Versatz/Polarität/Pegel; dann Tiefpass 6 kHz,
-    // weil Phasen-Auslöschungen vor allem in Bässen und Mitten hörbar sind
+    // Bandpass 70-1200 Hz: hier entscheidet die Phasenlage, ob der Sound "voll" oder "dünn" klingt
+    auto bandLimit = [rate] (float* d, int n)
+    {
+        Biquad hp; hp.makeHighPass (rate, 70.0, 0.7071);
+        for (int k = 0; k < n; ++k) d[k] = hp.process (d[k]);
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Biquad lp; lp.makeLowPass (rate, 1200.0, 0.7071);
+            for (int k = 0; k < n; ++k) d[k] = lp.process (d[k]);
+        }
+    };
+
+    // Slot so rendern, wie er klingt (inkl. EQ), aber ohne Versatz/Polarität/Pegel
     auto prepare = [&] (int i)
     {
         auto s = getSlotSettings (i, 1.0f);
@@ -422,12 +433,28 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
         const auto& ir = slots[(size_t) i].at (rate);
         std::vector<float> v ((size_t) len);
         IRDsp::renderSlot (ir.getReadPointer (0), ir.getNumSamples(), rate, s, v.data(), len);
-        for (int pass = 0; pass < 2; ++pass)
-        {
-            Biquad lp; lp.makeLowPass (rate, 6000.0, 0.7071);
-            for (auto& x : v) x = lp.process (x);
-        }
+        bandLimit (v.data(), len);
         return v;
+    };
+
+    // Bass-/Mitten-Energie der tatsächlichen Mischung (mit Pegeln + Blend-Gewichten)
+    const auto weights = getPadWeights();
+    auto blendEnergy = [&] (const std::map<int, std::pair<float, bool>>& override_)
+    {
+        const int n = (int) (0.100 * rate);
+        std::vector<float> sum ((size_t) n, 0.0f), tmp ((size_t) n);
+        for (int i : active)
+        {
+            auto s = getSlotSettings (i, weights[(size_t) i]);
+            if (auto it = override_.find (i); it != override_.end()) { s.delayMs = it->second.first; s.invert = it->second.second; }
+            const auto& ir = slots[(size_t) i].at (rate);
+            IRDsp::renderSlot (ir.getReadPointer (0), ir.getNumSamples(), rate, s, tmp.data(), n);
+            for (int k = 0; k < n; ++k) sum[(size_t) k] += tmp[(size_t) k];
+        }
+        bandLimit (sum.data(), n);
+        double e = 0.0;
+        for (auto v : sum) e += (double) v * v;
+        return e;
     };
 
     const auto ref = prepare (refSlot);
@@ -458,7 +485,6 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
         for (int k = 1; k < (int) c.size(); ++k)
             if (std::abs (c[(size_t) k]) > std::abs (c[(size_t) best])) best = k;
 
-        // Sub-Sample-Genauigkeit per Parabel-Interpolation
         double frac = 0.0;
         if (best > 0 && best < (int) c.size() - 1)
         {
@@ -473,6 +499,30 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
     double latest = 0.0;
     for (auto& r : results) latest = jmax (latest, r.lag);
 
+    std::map<int, std::pair<float, bool>> proposal;
+    bool clamped = false;
+    for (auto& r : results)
+    {
+        double ms = (latest - r.lag) / rate * 1000.0;
+        if (ms > 5.0) { ms = 5.0; clamped = true; }
+        const bool pol = (r.slot == refSlot) ? refInverted : (r.flip != refInverted);
+        proposal[r.slot] = { (float) ms, pol };
+    }
+
+    // Sicherheitsprüfung: nur übernehmen, wenn Bass/Mitten nicht schwächer werden
+    const double eBefore = blendEnergy ({});
+    const double eAfter  = blendEnergy (proposal);
+    const double gainDb  = 10.0 * std::log10 ((eAfter + 1.0e-20) / (eBefore + 1.0e-20));
+
+    if (gainDb < 0.05)
+    {
+        const auto unchanged = String::fromUTF8 (" - nichts ge\xc3\xa4ndert.");
+        if (gainDb > -0.05)
+            return "Auto Align: Einstellung ist bereits optimal" + unchanged;
+        return String::fromUTF8 ("Auto Align: Vorschlag w\xc3\xbc""rde Bass/Mitten um ") + String (-gainDb, 1)
+               + " dB schw" + String::fromUTF8 ("\xc3\xa4") + "chen" + unchanged;
+    }
+
     auto setParam = [this] (const String& id, float value)
     {
         auto* prm = apvts.getParameter (id);
@@ -482,16 +532,13 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
     };
 
     String report = "Ausgerichtet an Slot " + String (refSlot + 1) + ":";
-    bool clamped = false;
-    for (auto& r : results)
+    for (auto& [slot, v] : proposal)
     {
-        double ms = (latest - r.lag) / rate * 1000.0;
-        if (ms > 5.0) { ms = 5.0; clamped = true; }
-        const bool pol = (r.slot == refSlot) ? refInverted : (r.flip != refInverted);
-        setParam (IDs::slot (r.slot, "delay"), (float) ms);
-        setParam (IDs::slot (r.slot, "pol"), pol ? 1.0f : 0.0f);
-        report << "  S" << (r.slot + 1) << " " << String (ms, 2) << " ms" << (pol ? String::fromUTF8 (" \xc3\x98") : String());
+        setParam (IDs::slot (slot, "delay"), v.first);
+        setParam (IDs::slot (slot, "pol"), v.second ? 1.0f : 0.0f);
+        report << "  S" << (slot + 1) << " " << String (v.first, 2) << " ms" << (v.second ? String::fromUTF8 (" \xc3\x98") : String());
     }
+    report << "   Bass/Mitten +" << String (gainDb, 1) << " dB";
     if (clamped) report << "  (auf 5 ms begrenzt)";
     dirty = true;
     return report;

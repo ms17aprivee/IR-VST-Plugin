@@ -1055,7 +1055,7 @@ void IRBlendAudioProcessorEditor::resized()
     auto ch = c.removeFromTop (30);
     padModeButton.setBounds (ch.removeFromRight (100).reduced (4, 4).translated (0, 2));
     alignButton.setBounds (ch.removeFromRight (104).reduced (4, 4).translated (0, 2));
-    alignInfo.setBounds (c.removeFromBottom (20));
+    alignInfo.setBounds (c.removeFromBottom (34));
     pad.setBounds (c);
 
     response.setBounds (rightCol.withHeight (250).reduced (8).withTrimmedTop (24));
