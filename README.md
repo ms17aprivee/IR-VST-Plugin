@@ -1,7 +1,6 @@
 # IRBlend Studio – IR-Loader & Blender (VST3 für Reaper 7)
 
-Ein eigenständiges Impulse-Response-Plugin mit dem Funktionsumfang von Bogren Digital IRDX Studio,
-geschrieben in C++ mit JUCE 8. Eigener Name und eigenes Design, keine Bogren-Assets.
+Ein Impulse-Response-Plugin geschrieben in C++ mit JUCE 8.
 
 ![Screenshot](Screenshot.png)
 
