@@ -410,6 +410,20 @@ void BlendPad::paint (Graphics& g)
         }
     }
 
+    if (proc.isAuditioning())
+    {
+        g.setColour (Colours::black.withAlpha (0.55f));
+        g.fillEllipse (a);
+        auto t = a.withSizeKeepingCentre (a.getWidth(), 44.0f);
+        g.setColour (C::accent);
+        g.setFont (uiFont (15.0f, true));
+        g.drawText ("AUDITION AKTIV", t.removeFromTop (22.0f), Justification::centred);
+        g.setFont (uiFont (11.5f));
+        g.setColour (C::text);
+        g.drawText ("Mixer & EQ umgangen - AUDITION ausschalten", t, Justification::centred);
+        return;
+    }
+
     if (padMode)
     {
         g.setColour (Colours::white.withAlpha (0.12f));
@@ -812,7 +826,13 @@ IRBlendAudioProcessorEditor::IRBlendAudioProcessorEditor (IRBlendAudioProcessor&
 
     auditionButton.setClickingTogglesState (true);
     auditionButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Ausgew\xc3\xa4hltes Library-IR solo anh\xc3\xb6ren, ohne den Blend zu ver\xc3\xa4ndern")));
-    auditionButton.onClick = [this] { proc.setAudition (auditionButton.getToggleState(), library.getSelectedFile()); };
+    auditionButton.setToggleState (proc.isAuditioning(), dontSendNotification); // Zustand nach erneutem Öffnen übernehmen
+    auditionButton.onClick = [this]
+    {
+        proc.setAudition (auditionButton.getToggleState(), library.getSelectedFile());
+        repaint();
+        pad.repaint();
+    };
     exportButton.onClick = [this] { showExportMenu(); };
     padModeButton.setClickingTogglesState (true);
     padModeAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "padMode", padModeButton);
@@ -963,6 +983,14 @@ void IRBlendAudioProcessorEditor::timerCallback()
     applyRenderer();
     library.poll();
     response.setDyn (proc.getDynAmount(), proc.getDynExcursion(), proc.getRenderRate());
+    // Audition-Button immer mit dem tatsächlichen Zustand synchron halten
+    if (auditionButton.getToggleState() != proc.isAuditioning())
+    {
+        auditionButton.setToggleState (proc.isAuditioning(), dontSendNotification);
+        repaint();
+        pad.repaint();
+    }
+
     if (alignInfoTicks > 0 && --alignInfoTicks == 0)
         alignInfo.setText ({}, dontSendNotification);
 
