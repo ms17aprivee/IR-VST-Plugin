@@ -74,6 +74,9 @@ public:
 
     bool exportBlend (const juce::File& dest, const ExportPreset& preset, juce::String& error);
 
+    // Automatische Phasenausrichtung aller aktiven Slots an refSlot (setzt Phase Shift + Polarität)
+    juce::String autoAlign (int refSlot);
+
     std::array<float, IDs::numSlots> getPadWeights() const;
 
     // Anzeige-Daten (nur Message-Thread)
@@ -81,6 +84,8 @@ public:
     const juce::AudioBuffer<float>& getSlotRendered (int i) const { return slotRendered[(size_t) i]; }
     double getRenderRate() const                       { return renderRate; }
     int getRenderCounter() const                       { return renderCounter; }
+    float getDynAmount() const                         { return pDyn->load() * 0.01f; }
+    float getDynExcursion() const                      { return dynSpeaker.getExcursion(); }
 
     // Datei laden (mono, energienormalisiert)
     bool readIRFile (const juce::File& f, juce::AudioBuffer<float>& out, double& rate);

@@ -50,12 +50,15 @@ class ResponseView : public juce::Component
 public:
     void setCurves (const juce::AudioBuffer<float>* combined, const juce::AudioBuffer<float>* slot, juce::Colour slotColour, double rate);
     void setPreview (const juce::AudioBuffer<float>* ir, double rate);
+    void setDyn (float amount, float excursion, double rate);
     void paint (juce::Graphics&) override;
 
 private:
     static std::vector<float> analyse (const juce::AudioBuffer<float>& ir, double rate);
     juce::Path makePath (const std::vector<float>& db, juce::Rectangle<float> area, float ref) const;
     std::vector<float> combinedDb, slotDb, previewDb;
+    float dynAmount = 0.0f, dynExc = 0.0f;
+    double dynRate = 48000.0;
     juce::Colour slotColour;
     static constexpr int numPoints = 240;
 };
@@ -142,6 +145,7 @@ private:
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
     void selectedRowsChanged (int lastRow) override;
     void returnKeyPressed (int row) override;
+    juce::String getTooltipForRow (int row) override;
 
     IRBlendAudioProcessor& proc;
     juce::TextButton folderButton { "Ordner..." }, rescanButton { "Scan" };
@@ -178,9 +182,13 @@ private:
 
     IRBlendAudioProcessor& proc;
     IRLookAndFeel lnf;
+    juce::TooltipWindow tooltips { this, 500 };
 
     Knob inKnob { "INPUT" }, dynKnob { "DYN SPEAKER" }, mixKnob { "MIX" }, outKnob { "OUTPUT" }, lenKnob { "IR LENGTH" };
-    juce::TextButton auditionButton { "AUDITION" }, exportButton { "EXPORT WAV" }, padModeButton { "BLEND PAD" };
+    juce::TextButton auditionButton { "AUDITION" }, exportButton { "EXPORT WAV" }, padModeButton { "BLEND PAD" },
+                     alignButton { "AUTO ALIGN" };
+    juce::Label alignInfo;
+    int alignInfoTicks = 0;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> padModeAtt;
 
     LibraryPanel library;

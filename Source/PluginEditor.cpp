@@ -205,6 +205,15 @@ void ResponseView::setPreview (const AudioBuffer<float>* ir, double rate)
     repaint();
 }
 
+void ResponseView::setDyn (float amount, float excursion, double rate)
+{
+    if (std::abs (amount - dynAmount) < 1.0e-4f && std::abs (excursion - dynExc) < 0.005f) return;
+    dynAmount = amount;
+    dynExc = excursion;
+    dynRate = rate;
+    repaint();
+}
+
 Path ResponseView::makePath (const std::vector<float>& db, Rectangle<float> a, float ref) const
 {
     Path p;
@@ -266,6 +275,52 @@ void ResponseView::paint (Graphics& g)
         g.setColour (C::accent);
         g.strokePath (p, PathStrokeType (2.0f));
     }
+    // Dynamic Speaker: Bereich zwischen leise und laut gespielt + Live-Kurve
+    if (! combinedDb.empty() && dynAmount > 0.001f)
+    {
+        const auto dynCol = Colour (0xff3bc6c0);
+        auto withDyn = [&] (float exc)
+        {
+            std::vector<float> v (combinedDb);
+            for (int i = 0; i < (int) v.size(); ++i)
+            {
+                const double f = 20.0 * std::pow (1000.0, (double) i / (numPoints - 1));
+                v[(size_t) i] += (float) DynamicSpeaker::responseDb (f, dynRate, dynAmount, exc);
+            }
+            return v;
+        };
+        const float ref = refOf (combinedDb);
+        auto quiet = makePath (withDyn (0.0f), a, ref);
+        auto loud  = makePath (withDyn (1.0f), a, ref);
+
+        // Band füllen
+        Path band (quiet);
+        {
+            const auto lv = withDyn (1.0f);
+            for (int i = (int) lv.size() - 1; i >= 0; --i)
+            {
+                const float x = a.getX() + a.getWidth() * (float) i / (float) (lv.size() - 1);
+                const float y = jmap (jlimit (-42.0f, 6.0f, lv[(size_t) i] - ref), 6.0f, -42.0f, a.getY(), a.getBottom());
+                band.lineTo (x, y);
+            }
+            band.closeSubPath();
+        }
+        g.setColour (dynCol.withAlpha (0.13f));
+        g.fillPath (band);
+        g.setColour (dynCol.withAlpha (0.45f));
+        g.strokePath (quiet, PathStrokeType (1.0f));
+        g.strokePath (loud,  PathStrokeType (1.0f));
+
+        g.setColour (dynCol);
+        g.strokePath (makePath (withDyn (dynExc), a, ref), PathStrokeType (2.0f));
+
+        // Legende
+        auto lg = a.reduced (8.0f, 6.0f).removeFromTop (14.0f);
+        g.setFont (uiFont (10.5f, true));
+        g.drawText ("DYN SPEAKER  " + String (roundToInt (dynAmount * 100.0f)) + "%   Band: leise - laut   Linie: live",
+                    lg, Justification::centredRight);
+    }
+
     if (! slotDb.empty())
     {
         g.setColour (slotColour.withAlpha (0.9f));
@@ -320,7 +375,7 @@ void BlendPad::paint (Graphics& g)
     g.setColour (C::outline.brighter (0.2f));
     g.strokePath (penta, PathStrokeType (1.0f));
 
-    const auto puck = toPx ({ x, y });
+    const auto puck = toPx (IRDsp::padConstrain ({ x, y })); // auch bei Automation außerhalb
 
     for (int i = 0; i < IDs::numSlots; ++i)
     {
@@ -375,10 +430,9 @@ void BlendPad::paint (Graphics& g)
 void BlendPad::setFromMouse (Point<float> m)
 {
     const auto a = padArea();
-    const float nx = jlimit (0.0f, 1.0f, (m.x - a.getX()) / a.getWidth());
-    const float ny = jlimit (0.0f, 1.0f, (m.y - a.getY()) / a.getHeight());
-    xAtt.setValueAsPartOfGesture (nx);
-    yAtt.setValueAsPartOfGesture (ny);
+    const auto n = IRDsp::padConstrain ({ (m.x - a.getX()) / a.getWidth(), (m.y - a.getY()) / a.getHeight() });
+    xAtt.setValueAsPartOfGesture (n.x);
+    yAtt.setValueAsPartOfGesture (n.y);
 }
 
 void BlendPad::mouseDown (const MouseEvent& e)
@@ -709,12 +763,13 @@ void LibraryPanel::paintListBoxItem (int row, Graphics& g, int w, int h, bool se
     g.setColour (C::text);
     g.setFont (uiFont (12.5f));
     g.drawText (e.name, 28, 0, w - 32, h, Justification::centredLeft, true);
-    if (e.subFolder.isNotEmpty())
-    {
-        g.setColour (C::textDim);
-        g.setFont (uiFont (10.0f));
-        g.drawText (e.subFolder, 28, 0, w - 34, h, Justification::centredRight, true);
-    }
+}
+
+String LibraryPanel::getTooltipForRow (int row)
+{
+    if (! isPositiveAndBelow (row, (int) rows.size())) return {};
+    const auto& e = rows[(size_t) row];
+    return e.subFolder.isNotEmpty() ? e.subFolder + " / " + e.name : e.name;
 }
 
 void LibraryPanel::listBoxItemClicked (int row, const MouseEvent& e)
@@ -762,6 +817,19 @@ IRBlendAudioProcessorEditor::IRBlendAudioProcessorEditor (IRBlendAudioProcessor&
     padModeButton.setClickingTogglesState (true);
     padModeAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "padMode", padModeButton);
     padModeButton.onStateChange = [this] { pad.repaint(); };
+
+    alignButton.setTooltip (String::fromUTF8 ("Phase aller aktiven Slots automatisch am ausgew\xc3\xa4hlten Slot ausrichten"));
+    alignButton.onClick = [this]
+    {
+        alignInfo.setText (proc.autoAlign (proc.selectedSlot), dontSendNotification);
+        alignInfoTicks = 25 * 8; // 8 s anzeigen
+        slotEditor.setSlot (proc.selectedSlot);
+    };
+    alignInfo.setJustificationType (Justification::centred);
+    alignInfo.setFont (uiFont (11.0f, true));
+    alignInfo.setColour (Label::textColourId, C::accent);
+    addAndMakeVisible (alignButton);
+    addAndMakeVisible (alignInfo);
 
     for (Component* c : { (Component*) &auditionButton, (Component*) &exportButton, (Component*) &padModeButton,
                           (Component*) &library, (Component*) &pad, (Component*) &response, (Component*) &slotEditor })
@@ -894,6 +962,9 @@ void IRBlendAudioProcessorEditor::timerCallback()
 {
     applyRenderer();
     library.poll();
+    response.setDyn (proc.getDynAmount(), proc.getDynExcursion(), proc.getRenderRate());
+    if (alignInfoTicks > 0 && --alignInfoTicks == 0)
+        alignInfo.setText ({}, dontSendNotification);
 
     if (proc.getRenderCounter() != lastRenderCounter)
     {
@@ -955,6 +1026,8 @@ void IRBlendAudioProcessorEditor::resized()
     auto c = centerCol.reduced (8);
     auto ch = c.removeFromTop (30);
     padModeButton.setBounds (ch.removeFromRight (100).reduced (4, 4).translated (0, 2));
+    alignButton.setBounds (ch.removeFromRight (104).reduced (4, 4).translated (0, 2));
+    alignInfo.setBounds (c.removeFromBottom (20));
     pad.setBounds (c);
 
     response.setBounds (rightCol.withHeight (250).reduced (8).withTrimmedTop (24));

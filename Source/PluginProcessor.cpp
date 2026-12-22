@@ -255,7 +255,7 @@ std::array<float, IDs::numSlots> IRBlendAudioProcessor::getPadWeights() const
 {
     std::array<float, IDs::numSlots> w {};
     const bool padMode = pPadMode->load() > 0.5f;
-    const Point<float> puck (pPadX->load(), pPadY->load());
+    const auto puck = IRDsp::padConstrain ({ pPadX->load(), pPadY->load() });
     float sum = 0.0f;
 
     for (int i = 0; i < IDs::numSlots; ++i)
@@ -392,6 +392,109 @@ bool IRBlendAudioProcessor::exportBlend (const File& dest, const ExportPreset& p
     os.release(); // gehört jetzt dem Writer
     writer->writeFromAudioSampleBuffer (mono, 0, mono.getNumSamples());
     return true;
+}
+
+//==============================================================================
+String IRBlendAudioProcessor::autoAlign (int refSlot)
+{
+    const double rate = currentRate.load() > 0.0 ? currentRate.load() : 48000.0;
+
+    std::vector<int> active;
+    for (int i = 0; i < IDs::numSlots; ++i)
+        if (slotHasIR (i) && sp[(size_t) i].on->load() > 0.5f)
+            active.push_back (i);
+
+    if (active.size() < 2)
+        return String::fromUTF8 ("Auto Align: mindestens 2 aktive Slots n\xc3\xb6tig.");
+    if (std::find (active.begin(), active.end(), refSlot) == active.end())
+        refSlot = active.front();
+
+    const int win    = (int) (0.020 * rate);   // 20 ms Analysefenster (Anschlag + frühe Reflexionen)
+    const int maxLag = (int) (0.005 * rate);   // Suchbereich +/- 5 ms
+    const int len    = win + maxLag;
+
+    // Slot so rendern, wie er klingt (inkl. EQ), aber ohne Versatz/Polarität/Pegel; dann Tiefpass 6 kHz,
+    // weil Phasen-Auslöschungen vor allem in Bässen und Mitten hörbar sind
+    auto prepare = [&] (int i)
+    {
+        auto s = getSlotSettings (i, 1.0f);
+        s.gain = 1.0f; s.delayMs = 0.0f; s.invert = false; s.pan = 0.0f;
+        const auto& ir = slots[(size_t) i].at (rate);
+        std::vector<float> v ((size_t) len);
+        IRDsp::renderSlot (ir.getReadPointer (0), ir.getNumSamples(), rate, s, v.data(), len);
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Biquad lp; lp.makeLowPass (rate, 6000.0, 0.7071);
+            for (auto& x : v) x = lp.process (x);
+        }
+        return v;
+    };
+
+    const auto ref = prepare (refSlot);
+    const bool refInverted = sp[(size_t) refSlot].pol->load() > 0.5f;
+
+    struct Result { int slot; double lag; bool flip; };
+    std::vector<Result> results;
+
+    for (int i : active)
+    {
+        if (i == refSlot) { results.push_back ({ i, 0.0, false }); continue; }
+        const auto x = prepare (i);
+
+        // Kreuzkorrelation c(lag) = sum r[n] * x[n + lag]
+        std::vector<double> c ((size_t) (2 * maxLag + 1));
+        for (int lag = -maxLag; lag <= maxLag; ++lag)
+        {
+            double sum = 0.0;
+            for (int n = 0; n < win; ++n)
+            {
+                const int m = n + lag;
+                if (m >= 0 && m < len) sum += (double) ref[(size_t) n] * x[(size_t) m];
+            }
+            c[(size_t) (lag + maxLag)] = sum;
+        }
+
+        int best = 0;
+        for (int k = 1; k < (int) c.size(); ++k)
+            if (std::abs (c[(size_t) k]) > std::abs (c[(size_t) best])) best = k;
+
+        // Sub-Sample-Genauigkeit per Parabel-Interpolation
+        double frac = 0.0;
+        if (best > 0 && best < (int) c.size() - 1)
+        {
+            const double y0 = std::abs (c[(size_t) best - 1]), y1 = std::abs (c[(size_t) best]), y2 = std::abs (c[(size_t) best + 1]);
+            const double den = y0 - 2.0 * y1 + y2;
+            if (std::abs (den) > 1.0e-20) frac = jlimit (-0.5, 0.5, 0.5 * (y0 - y2) / den);
+        }
+        results.push_back ({ i, (best - maxLag) + frac, c[(size_t) best] < 0.0 });
+    }
+
+    // Alle auf den spätesten Slot verzögern (nur positive Verzögerung möglich)
+    double latest = 0.0;
+    for (auto& r : results) latest = jmax (latest, r.lag);
+
+    auto setParam = [this] (const String& id, float value)
+    {
+        auto* prm = apvts.getParameter (id);
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+        prm->endChangeGesture();
+    };
+
+    String report = "Ausgerichtet an Slot " + String (refSlot + 1) + ":";
+    bool clamped = false;
+    for (auto& r : results)
+    {
+        double ms = (latest - r.lag) / rate * 1000.0;
+        if (ms > 5.0) { ms = 5.0; clamped = true; }
+        const bool pol = (r.slot == refSlot) ? refInverted : (r.flip != refInverted);
+        setParam (IDs::slot (r.slot, "delay"), (float) ms);
+        setParam (IDs::slot (r.slot, "pol"), pol ? 1.0f : 0.0f);
+        report << "  S" << (r.slot + 1) << " " << String (ms, 2) << " ms" << (pol ? String::fromUTF8 (" \xc3\x98") : String());
+    }
+    if (clamped) report << "  (auf 5 ms begrenzt)";
+    dirty = true;
+    return report;
 }
 
 //==============================================================================

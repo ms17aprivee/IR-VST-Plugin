@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <cmath>
+#include <complex>
 
 //==============================================================================
 // Kleine, allokationsfreie Biquad-Implementierung (RBJ Audio-EQ-Cookbook).
@@ -25,6 +26,15 @@ struct Biquad
     void setNormalised (double B0, double B1, double B2, double A0, double A1, double A2) noexcept
     {
         b0 = B0 / A0; b1 = B1 / A0; b2 = B2 / A0; a1 = A1 / A0; a2 = A2 / A0;
+    }
+
+    // Betrag in dB bei Frequenz f (für die Anzeige)
+    double magnitudeDb (double f, double sr) const
+    {
+        const double w = juce::MathConstants<double>::twoPi * f / sr;
+        const std::complex<double> z1 = std::polar (1.0, -w), z2 = z1 * z1;
+        const auto h = (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2);
+        return 20.0 * std::log10 (std::abs (h) + 1.0e-12);
     }
 
     static double clampF (double f, double sr) { return juce::jlimit (5.0, sr * 0.49, f); }
@@ -177,6 +187,29 @@ namespace IRDsp
         const float a = -juce::MathConstants<float>::halfPi + (float) i * juce::MathConstants<float>::twoPi / 5.0f;
         return { 0.5f + 0.38f * std::cos (a), 0.5f + 0.38f * std::sin (a) };
     }
+
+    // Blend-Punkt auf das Fünfeck begrenzen (außerhalb -> nächster Punkt auf dem Rand)
+    inline juce::Point<float> padConstrain (juce::Point<float> p)
+    {
+        juce::Path penta;
+        for (int i = 0; i < 5; ++i)
+        {
+            if (i == 0) penta.startNewSubPath (padNode (i)); else penta.lineTo (padNode (i));
+        }
+        penta.closeSubPath();
+        if (penta.contains (p)) return p;
+
+        juce::Point<float> best = p;
+        float bestD = std::numeric_limits<float>::max();
+        for (int i = 0; i < 5; ++i)
+        {
+            const juce::Line<float> edge (padNode (i), padNode ((i + 1) % 5));
+            const auto q = edge.findNearestPointTo (p);
+            const float d = q.getDistanceSquaredFrom (p);
+            if (d < bestD) { bestD = d; best = q; }
+        }
+        return best;
+    }
 }
 
 //==============================================================================
@@ -188,6 +221,23 @@ namespace IRDsp
 class DynamicSpeaker
 {
 public:
+    // Pegelabhängige Filter (auch für die Anzeige des Frequenzgangs benutzt)
+    static void makeFilters (double sr, float amount, float exc, Biquad& res, Biquad& hf)
+    {
+        res.makePeak (sr, 100.0 * (1.0 - 0.18 * exc), 1.6, amount * (3.0 - 9.0 * exc)); // leise: Bump, laut: Bass-Kompression
+        hf.makeHighShelf (sr, juce::jmin (3500.0, sr * 0.4), -amount * 6.0 * exc);      // laut: Breakup/Verdichtung oben
+    }
+
+    // Kombinierter Filter-Frequenzgang in dB
+    static double responseDb (double f, double sr, float amount, float exc)
+    {
+        Biquad r, h;
+        makeFilters (sr, amount, exc, r, h);
+        return r.magnitudeDb (f, sr) + h.magnitudeDb (f, sr);
+    }
+
+    float getExcursion() const noexcept { return excDisplay.load (std::memory_order_relaxed); }
+
     void prepare (double sampleRate)
     {
         sr = sampleRate;
@@ -205,7 +255,7 @@ public:
 
     void process (juce::AudioBuffer<float>& buf, int numSamples, float amount) noexcept
     {
-        if (amount <= 0.001f) return;
+        if (amount <= 0.001f) { excDisplay.store (0.0f, std::memory_order_relaxed); return; }
         constexpr int chunk = 32;
         const int nch = juce::jmin (2, buf.getNumChannels());
         const float drive = 1.0f + amount * 3.0f;
@@ -224,14 +274,9 @@ public:
             }
 
             const float exc = juce::jlimit (0.0f, 1.0f, env * drive);              // "Auslenkung"
-            const double resGain = amount * (3.0 - 9.0 * exc);                    // leise: Bump, laut: Bass-Kompression
-            const double resF    = 100.0 * (1.0 - 0.18 * exc);                    // Resonanz wandert nach unten
-            const double hfGain  = -amount * 6.0 * exc;                           // Breakup/Verdichtung oben
+            excDisplay.store (exc, std::memory_order_relaxed);
             for (int ch = 0; ch < nch; ++ch)
-            {
-                res[ch].makePeak (sr, resF, 1.6, resGain);
-                hf[ch].makeHighShelf (sr, juce::jmin (3500.0, sr * 0.4), hfGain);
-            }
+                makeFilters (sr, amount, exc, res[ch], hf[ch]);
 
             const float d = 1.0f + amount * 2.0f;
             for (int ch = 0; ch < nch; ++ch)
@@ -250,5 +295,6 @@ public:
 private:
     double sr = 48000.0;
     float attack = 0.0f, release = 0.0f, env = 0.0f;
+    std::atomic<float> excDisplay { 0.0f };
     Biquad res[2], hf[2];
 };
