@@ -48,7 +48,7 @@ AudioProcessorValueTreeState::ParameterLayout IRBlendAudioProcessor::createLayou
         const String n = "Slot " + String (i + 1) + " ";
         NormalisableRange<float> lvl (-48.f, 12.f, 0.1f); lvl.setSkewForCentre (-12.f);
 
-        l.add (std::make_unique<AudioParameterBool>  (ParameterID { IDs::slot (i, "on"), 1 },    n + "On", true));
+        l.add (std::make_unique<AudioParameterBool>  (ParameterID { IDs::slot (i, "on"), 1 },    n + "On", false));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "level"), 1 }, n + "Level", lvl, 0.f, dB));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "pan"), 1 },   n + "Pan", NormalisableRange<float> (-1.f, 1.f, 0.01f), 0.f, panA));
         l.add (std::make_unique<AudioParameterBool>  (ParameterID { IDs::slot (i, "pol"), 1 },   n + "Polarity Invert", false));
@@ -203,7 +203,7 @@ bool IRBlendAudioProcessor::readIRFile (const File& f, AudioBuffer<float>& out, 
     return true;
 }
 
-bool IRBlendAudioProcessor::loadSlotFile (int slot, const File& file)
+bool IRBlendAudioProcessor::loadSlotFile (int slot, const File& file, bool switchOn)
 {
     AudioBuffer<float> buf; double rate = 48000.0;
     if (! readIRFile (file, buf, rate)) return false;
@@ -215,6 +215,13 @@ bool IRBlendAudioProcessor::loadSlotFile (int slot, const File& file)
     s.raw = std::move (buf);
     s.rawRate = rate;
     library->addRecent (file);
+    if (switchOn)
+    {
+        auto* on = apvts.getParameter (IDs::slot (slot, "on"));
+        on->beginChangeGesture();
+        on->setValueNotifyingHost (1.0f);
+        on->endChangeGesture();
+    }
     dirty = true;
     return true;
 }
@@ -545,12 +552,13 @@ String IRBlendAudioProcessor::autoAlign (int refSlot)
 }
 
 //==============================================================================
-void IRBlendAudioProcessor::getStateInformation (MemoryBlock& destData)
+std::unique_ptr<XmlElement> IRBlendAudioProcessor::createStateXml()
 {
     auto state = apvts.copyState();
     state.removeChild (state.getChildWithName ("SLOTS"), nullptr);
     ValueTree slotsTree ("SLOTS");
     slotsTree.setProperty ("selected", selectedSlot, nullptr);
+    slotsTree.setProperty ("preset", presetName, nullptr);
 
     for (int i = 0; i < IDs::numSlots; ++i)
     {
@@ -562,38 +570,37 @@ void IRBlendAudioProcessor::getStateInformation (MemoryBlock& destData)
             t.setProperty ("file", s.file.getFullPathName(), nullptr);
             t.setProperty ("name", s.name, nullptr);
             t.setProperty ("rate", s.rawRate, nullptr);
-            // IR-Daten einbetten (max. 1 s), damit das Projekt auch ohne Originaldatei funktioniert
+            // IR-Daten einbetten (max. 1 s), damit Projekt/Preset auch ohne Originaldatei funktioniert
             const int n = jmin (s.raw.getNumSamples(), (int) s.rawRate);
             t.setProperty ("data", var (MemoryBlock (s.raw.getReadPointer (0), (size_t) n * sizeof (float))), nullptr);
         }
         slotsTree.appendChild (t, nullptr);
     }
     state.appendChild (slotsTree, nullptr);
-
-    if (auto xml = state.createXml())
-        copyXmlToBinary (*xml, destData);
+    return state.createXml();
 }
 
-void IRBlendAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+bool IRBlendAudioProcessor::restoreStateXml (const XmlElement& xml)
 {
-    auto xml = getXmlFromBinary (data, sizeInBytes);
-    if (xml == nullptr) return;
-    auto state = ValueTree::fromXml (*xml);
-    if (! state.hasType (apvts.state.getType())) return;
+    auto state = ValueTree::fromXml (xml);
+    if (! state.hasType (apvts.state.getType())) return false;
 
     auto slotsTree = state.getChildWithName ("SLOTS");
     state.removeChild (slotsTree, nullptr);
     apvts.replaceState (state);
 
+    for (auto& s : slots) s.clear();
+    presetName = {};
+
     if (slotsTree.isValid())
     {
         selectedSlot = jlimit (0, IDs::numSlots - 1, (int) slotsTree.getProperty ("selected", 0));
+        presetName = slotsTree.getProperty ("preset").toString();
         for (auto t : slotsTree)
         {
             const int i = t.getProperty ("index", -1);
             if (! isPositiveAndBelow (i, IDs::numSlots)) continue;
             auto& s = slots[(size_t) i];
-            s.clear();
 
             if (auto* mb = t.getProperty ("data").getBinaryData(); mb != nullptr && mb->getSize() >= sizeof (float))
             {
@@ -606,13 +613,71 @@ void IRBlendAudioProcessor::setStateInformation (const void* data, int sizeInByt
             }
             else if (const File f (t.getProperty ("file").toString()); f.existsAsFile())
             {
-                loadSlotFile (i, f);
+                loadSlotFile (i, f, false); // gespeicherten ON-Zustand nicht überschreiben
             }
         }
     }
     dirty = true;
     if (MessageManager::existsAndIsCurrentThread())
         rebuild();
+    return true;
+}
+
+void IRBlendAudioProcessor::getStateInformation (MemoryBlock& destData)
+{
+    if (auto xml = createStateXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void IRBlendAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        restoreStateXml (*xml);
+}
+
+//==============================================================================
+File IRBlendAudioProcessor::getPresetFolder()
+{
+    auto f = File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("IRBlendStudio").getChildFile ("Presets");
+    f.createDirectory();
+    return f;
+}
+
+bool IRBlendAudioProcessor::savePreset (const File& file)
+{
+    const auto target = file.withFileExtension ("irbpreset");
+    const auto oldName = presetName;
+    presetName = target.getFileNameWithoutExtension();
+    auto xml = createStateXml();
+    if (xml == nullptr || ! xml->writeTo (target))
+    {
+        presetName = oldName;
+        return false;
+    }
+    return true;
+}
+
+bool IRBlendAudioProcessor::loadPreset (const File& file)
+{
+    auto xml = parseXML (file);
+    if (xml == nullptr || ! restoreStateXml (*xml)) return false;
+    presetName = file.getFileNameWithoutExtension();
+    return true;
+}
+
+void IRBlendAudioProcessor::initialiseAll()
+{
+    for (auto* prm : getParameters())
+    {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (prm->getDefaultValue());
+        prm->endChangeGesture();
+    }
+    for (auto& s : slots) s.clear();
+    setAudition (false, {});
+    presetName = {};
+    selectedSlot = 0;
+    dirty = true;
 }
 
 //==============================================================================

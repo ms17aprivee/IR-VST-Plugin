@@ -178,6 +178,8 @@ private:
     void loadIntoSlotWithChooser (int i);
     void updateViews();
     void showExportMenu();
+    void showPresetMenu();
+    void afterPresetChange();
     void updatePreview (const juce::File&);
 
     IRBlendAudioProcessor& proc;
@@ -188,6 +190,9 @@ private:
     juce::TextButton auditionButton { "AUDITION" }, exportButton { "EXPORT WAV" }, padModeButton { "BLEND PAD" },
                      alignButton { "AUTO ALIGN" };
     juce::Label alignInfo;
+    juce::TextButton presetButton { "PRESETS" };
+    juce::Label presetLabel;
+    juce::Array<juce::File> presetFiles;
     int alignInfoTicks = 0;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> padModeAtt;
 

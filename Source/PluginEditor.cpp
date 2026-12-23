@@ -106,6 +106,7 @@ void IRLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&,
     auto c = b.getToggleState() ? b.findColour (TextButton::buttonOnColourId) : b.findColour (TextButton::buttonColourId);
     if (over) c = c.brighter (0.12f);
     if (down) c = c.darker (0.15f);
+    if (! b.isEnabled()) c = b.findColour (TextButton::buttonColourId).withMultipliedAlpha (0.35f);
     g.setColour (c);
     g.fillRoundedRectangle (r, 4.0f);
     g.setColour (C::outline);
@@ -511,6 +512,8 @@ void SlotStrip::refresh (bool selected, float w)
     isSelected = selected;
     weight = w;
     loadButton.setButtonText (proc.slotHasIR (index) ? proc.getSlotName (index) : "+  IR laden...");
+    onButton.setEnabled (proc.slotHasIR (index));   // leere Slots: ON ausgegraut
+    polButton.setEnabled (proc.slotHasIR (index));
     repaint();
 }
 
@@ -834,6 +837,12 @@ IRBlendAudioProcessorEditor::IRBlendAudioProcessorEditor (IRBlendAudioProcessor&
         pad.repaint();
     };
     exportButton.onClick = [this] { showExportMenu(); };
+    presetButton.onClick = [this] { showPresetMenu(); };
+    presetLabel.setJustificationType (Justification::centred);
+    presetLabel.setFont (uiFont (12.0f, true));
+    presetLabel.setColour (Label::textColourId, C::accent);
+    addAndMakeVisible (presetButton);
+    addAndMakeVisible (presetLabel);
     padModeButton.setClickingTogglesState (true);
     padModeAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "padMode", padModeButton);
     padModeButton.onStateChange = [this] { pad.repaint(); };
@@ -921,6 +930,91 @@ void IRBlendAudioProcessorEditor::updatePreview (const File& f)
         response.setPreview (nullptr, 48000.0);
 }
 
+void IRBlendAudioProcessorEditor::afterPresetChange()
+{
+    selectSlot (proc.selectedSlot);
+    library.refreshList();
+    repaint();
+}
+
+void IRBlendAudioProcessorEditor::showPresetMenu()
+{
+    const auto folder = IRBlendAudioProcessor::getPresetFolder();
+    presetFiles = folder.findChildFiles (File::findFiles, false, "*.irbpreset");
+    presetFiles.sort();
+
+    PopupMenu m;
+    m.addSectionHeader ("Presets");
+    if (presetFiles.isEmpty())
+        m.addItem (99, "(noch keine Presets gespeichert)", false);
+    for (int i = 0; i < presetFiles.size(); ++i)
+        m.addItem (100 + i, presetFiles[i].getFileNameWithoutExtension(), true,
+                   presetFiles[i].getFileNameWithoutExtension() == proc.getPresetName());
+    m.addSeparator();
+    m.addItem (1, "Speichern  (" + (proc.getPresetName().isNotEmpty() ? proc.getPresetName() : String ("-")) + ")",
+               proc.getPresetName().isNotEmpty());
+    m.addItem (2, "Speichern unter...");
+    m.addItem (3, "Aus Datei laden...");
+    m.addItem (4, String::fromUTF8 ("Preset-Ordner \xc3\xb6""ffnen"));
+    m.addSeparator();
+    m.addItem (5, String::fromUTF8 ("Initialisieren (alles zur\xc3\xbc""cksetzen)"));
+
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&presetButton), [this, folder] (int r)
+    {
+        auto fail = [] (const String& msg) { AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Preset", msg); };
+
+        if (r >= 100 && r - 100 < presetFiles.size())
+        {
+            if (proc.loadPreset (presetFiles[r - 100])) afterPresetChange();
+            else fail ("Preset konnte nicht geladen werden.");
+        }
+        else if (r == 1)
+        {
+            if (! proc.savePreset (folder.getChildFile (proc.getPresetName())))
+                fail ("Preset konnte nicht gespeichert werden.");
+        }
+        else if (r == 2)
+        {
+            chooser = std::make_unique<FileChooser> ("Preset speichern", folder.getChildFile ("Neues Preset.irbpreset"), "*.irbpreset");
+            chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting, [this, fail] (const FileChooser& fc)
+            {
+                if (fc.getResult() == File()) return;
+                if (! proc.savePreset (fc.getResult())) fail ("Preset konnte nicht gespeichert werden.");
+                presetLabel.setText (proc.getPresetName(), dontSendNotification);
+            });
+        }
+        else if (r == 3)
+        {
+            chooser = std::make_unique<FileChooser> ("Preset laden", folder, "*.irbpreset");
+            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this, fail] (const FileChooser& fc)
+            {
+                if (! fc.getResult().existsAsFile()) return;
+                if (proc.loadPreset (fc.getResult())) afterPresetChange();
+                else fail ("Preset konnte nicht geladen werden.");
+            });
+        }
+        else if (r == 4)
+        {
+            folder.startAsProcess();
+        }
+        else if (r == 5)
+        {
+            AlertWindow::showAsync (MessageBoxOptions()
+                                      .withIconType (MessageBoxIconType::QuestionIcon)
+                                      .withTitle ("Initialisieren")
+                                      .withMessage (String::fromUTF8 ("Alle Slots leeren und alle Regler auf Standard zur\xc3\xbc""cksetzen?"))
+                                      .withButton ("OK")
+                                      .withButton ("Abbrechen"),
+                                    [this] (int result)
+                                    {
+                                        if (result != 1) return;
+                                        proc.initialiseAll();
+                                        afterPresetChange();
+                                    });
+        }
+    });
+}
+
 void IRBlendAudioProcessorEditor::showExportMenu()
 {
     PopupMenu m;
@@ -983,6 +1077,11 @@ void IRBlendAudioProcessorEditor::timerCallback()
     applyRenderer();
     library.poll();
     response.setDyn (proc.getDynAmount(), proc.getDynExcursion(), proc.getRenderRate());
+    {
+        const auto name = proc.getPresetName().isNotEmpty() ? proc.getPresetName() : String ("(kein Preset)");
+        if (presetLabel.getText() != name) presetLabel.setText (name, dontSendNotification);
+    }
+
     // Audition-Button immer mit dem tatsächlichen Zustand synchron halten
     if (auditionButton.getToggleState() != proc.isAuditioning())
     {
@@ -1044,6 +1143,9 @@ void IRBlendAudioProcessorEditor::resized()
     auto tb = topBar.reduced (14, 8);
     tb.removeFromLeft (270);
     auto btns = tb.removeFromRight (170);
+    auto presetArea = tb.removeFromRight (180).reduced (8, 0);
+    presetButton.setBounds (presetArea.removeFromTop (presetArea.getHeight() / 2).reduced (2, 4));
+    presetLabel.setBounds (presetArea.reduced (0, 4));
     for (auto* k : { &inKnob, &dynKnob, &lenKnob, &mixKnob, &outKnob })
         k->setBounds (tb.removeFromLeft (92));
     auditionButton.setBounds (btns.removeFromTop (btns.getHeight() / 2).reduced (2, 4));

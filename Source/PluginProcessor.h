@@ -64,7 +64,14 @@ public:
     juce::SharedResourcePointer<IRLibrary> library;
     int selectedSlot = 0;
 
-    bool loadSlotFile (int slot, const juce::File& file);
+    bool loadSlotFile (int slot, const juce::File& file, bool switchOn = true);
+
+    // Presets (Einstellungen + eingebettete IR-Daten als .irbpreset)
+    static juce::File getPresetFolder();
+    bool savePreset (const juce::File& file);
+    bool loadPreset (const juce::File& file);
+    void initialiseAll();
+    juce::String getPresetName() const { return presetName; }
     void clearSlot (int slot);
     juce::String getSlotName (int slot) const      { return slots[(size_t) slot].name; }
     bool slotHasIR (int slot) const                 { return slots[(size_t) slot].raw.getNumSamples() > 0; }
@@ -118,6 +125,9 @@ private:
     };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    std::unique_ptr<juce::XmlElement> createStateXml();
+    bool restoreStateXml (const juce::XmlElement& xml);
+    juce::String presetName;
     void parameterChanged (const juce::String&, float) override { dirty = true; }
     void timerCallback() override;
     void rebuild();
