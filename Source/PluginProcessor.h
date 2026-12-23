@@ -93,6 +93,7 @@ public:
     int getRenderCounter() const                       { return renderCounter; }
     float getDynAmount() const                         { return pDyn->load() * 0.01f; }
     float getDynExcursion() const                      { return dynSpeaker.getExcursion(); }
+    float takeOutputPeak()                             { return outPeak.exchange (0.0f); } // für die CLIP-Anzeige
 
     // Datei laden (mono, energienormalisiert)
     bool readIRFile (const juce::File& f, juce::AudioBuffer<float>& out, double& rate);
@@ -146,7 +147,10 @@ private:
     juce::dsp::Convolution convolution;
     DynamicSpeaker dynSpeaker;
     juce::AudioBuffer<float> work, dry;
-    float lastIn = 1.0f, lastOut = 1.0f;
+    float lastIn = 1.0f, lastOut = 1.0f, lastMix = 1.0f;
+    int maxBlockSize = 512;
+    std::atomic<float> outPeak { 0.0f };
+    void processChunk (juce::AudioBuffer<float>& buffer, int start, int n);
     std::atomic<bool> hasIR { false };
     std::atomic<bool> dirty { true };
 

@@ -191,6 +191,12 @@ private:
                      alignButton { "AUTO ALIGN" };
     juce::Label alignInfo;
     juce::TextButton presetButton { "PRESETS" };
+    struct ClipLed : juce::Component, juce::SettableTooltipClient
+    {
+        int hold = 0;
+        float peakDb = -100.0f;
+        void paint (juce::Graphics&) override;
+    } clipLed;
     juce::Label presetLabel;
     juce::Array<juce::File> presetFiles;
     int alignInfoTicks = 0;

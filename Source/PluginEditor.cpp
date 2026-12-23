@@ -838,6 +838,8 @@ IRBlendAudioProcessorEditor::IRBlendAudioProcessorEditor (IRBlendAudioProcessor&
     };
     exportButton.onClick = [this] { showExportMenu(); };
     presetButton.onClick = [this] { showPresetMenu(); };
+    clipLed.setTooltip (String::fromUTF8 ("Leuchtet rot, wenn der Ausgang 0 dBFS \xc3\xbc""berschreitet. Abhilfe: OUTPUT absenken."));
+    addAndMakeVisible (clipLed);
     presetLabel.setJustificationType (Justification::centred);
     presetLabel.setFont (uiFont (12.0f, true));
     presetLabel.setColour (Label::textColourId, C::accent);
@@ -928,6 +930,19 @@ void IRBlendAudioProcessorEditor::updatePreview (const File& f)
         response.setPreview (&previewIR, previewRate);
     else
         response.setPreview (nullptr, 48000.0);
+}
+
+void IRBlendAudioProcessorEditor::ClipLed::paint (Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.0f);
+    const bool clip = hold > 0;
+    g.setColour (clip ? Colour (0xffe5484d) : C::bg);
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (clip ? Colour (0xffe5484d).brighter (0.3f) : C::outline);
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+    g.setColour (clip ? Colours::white : C::textDim);
+    g.setFont (uiFont (9.5f, true));
+    g.drawText (clip ? "CLIP +" + String (peakDb, 1) : String ("CLIP"), r, Justification::centred);
 }
 
 void IRBlendAudioProcessorEditor::afterPresetChange()
@@ -1082,6 +1097,22 @@ void IRBlendAudioProcessorEditor::timerCallback()
         if (presetLabel.getText() != name) presetLabel.setText (name, dontSendNotification);
     }
 
+    // CLIP-Anzeige: Spitzen über 0 dBFS 3 s lang anzeigen
+    {
+        const float pk = proc.takeOutputPeak();
+        if (pk > 1.0f)
+        {
+            const float db = Decibels::gainToDecibels (pk);
+            clipLed.peakDb = clipLed.hold > 0 ? jmax (clipLed.peakDb, db) : db;
+            clipLed.hold = 25 * 3;
+            clipLed.repaint();
+        }
+        else if (clipLed.hold > 0 && --clipLed.hold == 0)
+        {
+            clipLed.repaint();
+        }
+    }
+
     // Audition-Button immer mit dem tatsächlichen Zustand synchron halten
     if (auditionButton.getToggleState() != proc.isAuditioning())
     {
@@ -1148,6 +1179,7 @@ void IRBlendAudioProcessorEditor::resized()
     presetLabel.setBounds (presetArea.reduced (0, 4));
     for (auto* k : { &inKnob, &dynKnob, &lenKnob, &mixKnob, &outKnob })
         k->setBounds (tb.removeFromLeft (92));
+    clipLed.setBounds (outKnob.getRight() + 2, outKnob.getY() + 30, 66, 18);
     auditionButton.setBounds (btns.removeFromTop (btns.getHeight() / 2).reduced (2, 4));
     exportButton.setBounds (btns.reduced (2, 4));
 

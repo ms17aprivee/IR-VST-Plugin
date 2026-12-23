@@ -111,8 +111,10 @@ bool IRBlendAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 void IRBlendAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentRate = sampleRate;
-    work.setSize (2, samplesPerBlock);
-    dry.setSize (2, samplesPerBlock);
+    maxBlockSize = jmax (1, samplesPerBlock);
+    work.setSize (2, maxBlockSize);
+    dry.setSize (2, maxBlockSize);
+    lastMix = pMix->load() * 0.01f;
     convolution.prepare ({ sampleRate, (uint32) samplesPerBlock, 2 });
     dynSpeaker.prepare (sampleRate);
     lastIn  = Decibels::decibelsToGain (pIn->load());
@@ -126,21 +128,35 @@ void IRBlendAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
 void IRBlendAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 {
     ScopedNoDenormals noDenormals;
-    const int n = buffer.getNumSamples();
-    const int numIn = getTotalNumInputChannels(), numOut = getTotalNumOutputChannels();
-    if (n == 0) return;
+    const int total = buffer.getNumSamples();
+    if (total == 0) return;
 
-    work.setSize (2, n, false, false, true);
+    // Hosts (z.B. Reaper) liefern gelegentlich größere Blöcke als in prepareToPlay angekündigt.
+    // Die Faltung (und ihre Überblendung) verträgt das nicht -> in passende Stücke zerlegen.
+    const int chunk = jmax (1, maxBlockSize);
+    for (int start = 0; start < total; start += chunk)
+        processChunk (buffer, start, jmin (chunk, total - start));
+
+    for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
+        buffer.clear (ch, 0, total);
+}
+
+void IRBlendAudioProcessor::processChunk (AudioBuffer<float>& buffer, int start, int n)
+{
+    const int numIn = getTotalNumInputChannels(), numOut = getTotalNumOutputChannels();
+
+    work.setSize (2, n, false, false, true);   // keine Allokation: Kapazität = maxBlockSize
     dry.setSize (2, n, false, false, true);
 
-    work.copyFrom (0, 0, buffer, 0, 0, n);
-    work.copyFrom (1, 0, buffer, numIn > 1 ? 1 : 0, 0, n);
+    work.copyFrom (0, 0, buffer, 0, start, n);
+    work.copyFrom (1, 0, buffer, numIn > 1 ? 1 : 0, start, n);
 
     const float inG = Decibels::decibelsToGain (pIn->load());
     work.applyGainRamp (0, n, lastIn, inG);
     lastIn = inG;
 
-    dry.makeCopyOf (work, true);
+    for (int ch = 0; ch < 2; ++ch)
+        dry.copyFrom (ch, 0, work, ch, 0, n);
 
     dynSpeaker.process (work, n, pDyn->load() * 0.01f);
 
@@ -150,30 +166,40 @@ void IRBlendAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer
         convolution.process (dsp::ProcessContextReplacing<float> (block));
     }
 
+    // Mix mit Rampe (verhindert Knacken beim Drehen)
     const float mix = pMix->load() * 0.01f;
-    if (mix < 0.999f)
+    if (mix < 0.999f || lastMix < 0.999f)
+    {
         for (int ch = 0; ch < 2; ++ch)
         {
-            work.applyGain (ch, 0, n, mix);
-            work.addFrom (ch, 0, dry, ch, 0, n, 1.0f - mix);
+            auto* w = work.getWritePointer (ch);
+            const auto* d = dry.getReadPointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const float m = lastMix + (mix - lastMix) * (float) (i + 1) / (float) n;
+                w[i] = w[i] * m + d[i] * (1.0f - m);
+            }
         }
+    }
+    lastMix = mix;
 
     const float outG = Decibels::decibelsToGain (pOut->load());
     work.applyGainRamp (0, n, lastOut, outG);
     lastOut = outG;
 
+    const float pk = jmax (work.getMagnitude (0, 0, n), work.getMagnitude (1, 0, n));
+    if (pk > outPeak.load (std::memory_order_relaxed)) outPeak.store (pk, std::memory_order_relaxed);
+
     if (numOut == 1)
     {
-        buffer.copyFrom (0, 0, work.getReadPointer (0), n, 0.5f);
-        buffer.addFrom  (0, 0, work, 1, 0, n, 0.5f);
+        buffer.copyFrom (0, start, work.getReadPointer (0), n, 0.5f);
+        buffer.addFrom  (0, start, work, 1, 0, n, 0.5f);
     }
     else
     {
-        buffer.copyFrom (0, 0, work, 0, 0, n);
-        buffer.copyFrom (1, 0, work, 1, 0, n);
+        buffer.copyFrom (0, start, work, 0, 0, n);
+        buffer.copyFrom (1, start, work, 1, 0, n);
     }
-    for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
-        buffer.clear (ch, 0, n);
 }
 
 //==============================================================================
