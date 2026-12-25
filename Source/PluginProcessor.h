@@ -91,6 +91,7 @@ public:
     const juce::AudioBuffer<float>& getSlotRendered (int i) const { return slotRendered[(size_t) i]; }
     double getRenderRate() const                       { return renderRate; }
     int getRenderCounter() const                       { return renderCounter; }
+    SlotSettings getSlotEq (int i) const { auto s = getSlotSettings (i, 1.0f); s.gain = 1.0f; s.pan = 0.0f; s.delayMs = 0.0f; s.invert = false; return s; }
     float getDynAmount() const                         { return pDyn->load() * 0.01f; }
     float getDynExcursion() const                      { return dynSpeaker.getExcursion(); }
     float takeOutputPeak()                             { return outPeak.exchange (0.0f); } // für die CLIP-Anzeige
@@ -122,7 +123,7 @@ private:
 
     struct SlotParams
     {
-        std::atomic<float> *on, *level, *pan, *pol, *delay, *lc, *hc, *low, *midf, *mid, *high, *resf, *res;
+        std::atomic<float> *on, *level, *pan, *pol, *delay, *lc, *hc, *low, *midf, *mid, *high, *resf, *res, *lowf, *highf, *midq;
     };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();

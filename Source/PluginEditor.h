@@ -51,13 +51,42 @@ public:
     void setCurves (const juce::AudioBuffer<float>* combined, const juce::AudioBuffer<float>* slot, juce::Colour slotColour, double rate);
     void setPreview (const juce::AudioBuffer<float>* ir, double rate);
     void setDyn (float amount, float excursion, double rate);
+    void setEq (const SlotSettings& s, juce::Colour c, double rate, bool slotLoaded);
+    void setTarget (IRBlendAudioProcessor* p, int slotIndex) { proc = p; slot = slotIndex; hovered = -1; repaint(); }
     void paint (juce::Graphics&) override;
 
+    // EQ-Punkte mit der Maus verschieben
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void modifierKeysChanged (const juce::ModifierKeys&) override;
+
 private:
+    void grab (int index, juce::Point<float> pos);
+    void release();
+    void applyMove (juce::Point<float> pos);
+    struct HitNode { juce::Point<float> pos; const char* name; const char* freqId; const char* gainId; };
+    std::vector<HitNode> hitNodes;
+    int hovered = -1, dragging = -1;
+    float startFreq = 0, startGain = 0;
+    juce::Point<float> startMouse;
+    juce::Rectangle<float> plotArea;
+    IRBlendAudioProcessor* proc = nullptr;
+    int slot = 0;
+    int findNode (juce::Point<float> p) const;
+    juce::RangedAudioParameter* param (const char* id) const;
+    void refreshEqFromProcessor();
+
     static std::vector<float> analyse (const juce::AudioBuffer<float>& ir, double rate);
     juce::Path makePath (const std::vector<float>& db, juce::Rectangle<float> area, float ref) const;
     std::vector<float> combinedDb, slotDb, previewDb;
     float dynAmount = 0.0f, dynExc = 0.0f;
+    SlotSettings eqSettings;
+    juce::Colour eqColour;
+    double eqRate = 48000.0;
+    bool eqLoaded = false, eqValid = false;
+    void paintEq (juce::Graphics& g, juce::Rectangle<float> a);
     double dynRate = 48000.0;
     juce::Colour slotColour;
     static constexpr int numPoints = 240;
@@ -118,7 +147,8 @@ public:
 private:
     IRBlendAudioProcessor& proc;
     int slot = 0;
-    Knob lowCut { "LOW CUT" }, low { "LOW" }, midF { "MID FREQ" }, mid { "MID" }, high { "HIGH" }, highCut { "HIGH CUT" },
+    Knob lowCut { "LOW CUT" }, lowF { "LOW FREQ" }, low { "LOW" }, midF { "MID FREQ" }, mid { "MID" }, midQ { "MID Q" },
+         highF { "HIGH FREQ" }, high { "HIGH" }, highCut { "HIGH CUT" },
          resF { "RES FREQ" }, res { "RESONANCE" }, pan { "PAN" }, delay { "PHASE SHIFT" };
     juce::TextButton polButton { juce::String (juce::CharPointer_UTF8 ("POLARITY \xc3\x98")) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> polAtt;

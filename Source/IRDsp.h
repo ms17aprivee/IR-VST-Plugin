@@ -91,10 +91,13 @@ struct SlotSettings
     float delayMs   = 0.0f;     // Phasen-/Zeitversatz
     float lowCut    = 20.0f;    // Hz (<= 20 = aus)
     float highCut   = 20000.0f; // Hz (>= 20000 = aus)
-    float lowGain   = 0.0f;     // dB, Low-Shelf 120 Hz
+    float lowGain   = 0.0f;     // dB, Low-Shelf
+    float lowFreq   = 120.0f;   // Hz, Eckfrequenz Low-Shelf
     float midFreq   = 1000.0f;  // Hz
     float midGain   = 0.0f;     // dB, Peak
-    float highGain  = 0.0f;     // dB, High-Shelf 6 kHz
+    float midQ      = 0.9f;     // Güte Mid-Peak
+    float highGain  = 0.0f;     // dB, High-Shelf
+    float highFreq  = 6000.0f;  // Hz, Eckfrequenz High-Shelf
     float resFreq   = 100.0f;   // Hz
     float resGain   = 0.0f;     // dB, Resonanz-Peak (Q hoch)
 };
@@ -130,6 +133,30 @@ namespace IRDsp
         return out;
     }
 
+    inline double highShelfFreq (double f, double sr) { return juce::jmin (f, sr * 0.45); }
+
+    // Die aktiven EQ-Filter eines Slots (gleiche Kette für Klang UND Anzeige)
+    inline std::vector<Biquad> buildEqFilters (double sr, const SlotSettings& s)
+    {
+        std::vector<Biquad> v;
+        Biquad f;
+        if (s.lowCut > 20.5f)                              { f.makeHighPass (sr, s.lowCut, 0.7071);              v.push_back (f); }
+        if (s.highCut < 19900.0f && s.highCut < sr * 0.48) { f.makeLowPass  (sr, s.highCut, 0.7071);             v.push_back (f); }
+        if (std::abs (s.lowGain)  > 0.01f)                 { f.makeLowShelf (sr, s.lowFreq, s.lowGain);         v.push_back (f); }
+        if (std::abs (s.midGain)  > 0.01f)                 { f.makePeak     (sr, s.midFreq, s.midQ, s.midGain);  v.push_back (f); }
+        if (std::abs (s.highGain) > 0.01f)                 { f.makeHighShelf (sr, highShelfFreq (s.highFreq, sr), s.highGain); v.push_back (f); }
+        if (std::abs (s.resGain)  > 0.01f)                 { f.makePeak     (sr, s.resFreq, 3.0, s.resGain);     v.push_back (f); }
+        return v;
+    }
+
+    // Gesamt-Frequenzgang der EQ-Filter in dB
+    inline double eqResponseDb (const std::vector<Biquad>& filters, double f, double sr)
+    {
+        double db = 0.0;
+        for (auto& b : filters) db += b.magnitudeDb (f, sr);
+        return db;
+    }
+
     // Einen Slot rendern: Versatz, Polarität, 5-Band-EQ, Resonanz, Gain -> dest (mono, überschrieben)
     inline void renderSlot (const float* ir, int irLen, double sr, const SlotSettings& s, float* dest, int outLen)
     {
@@ -153,13 +180,8 @@ namespace IRDsp
             for (int n = 0; n < outLen; ++n) dest[n] = f.process (dest[n]);
         };
 
-        Biquad f;
-        if (s.lowCut > 20.5f)                                    { f.makeHighPass (sr, s.lowCut, 0.7071); run (f); }
-        if (s.highCut < 19900.0f && s.highCut < sr * 0.48)       { f.makeLowPass  (sr, s.highCut, 0.7071); run (f); }
-        if (std::abs (s.lowGain)  > 0.01f)                       { f.makeLowShelf (sr, 120.0, s.lowGain);   run (f); }
-        if (std::abs (s.midGain)  > 0.01f)                       { f.makePeak     (sr, s.midFreq, 0.9, s.midGain); run (f); }
-        if (std::abs (s.highGain) > 0.01f)                       { f.makeHighShelf(sr, juce::jmin (6000.0, sr * 0.4), s.highGain); run (f); }
-        if (std::abs (s.resGain)  > 0.01f)                       { f.makePeak     (sr, s.resFreq, 3.0, s.resGain); run (f); }
+        for (auto& f : buildEqFilters (sr, s))
+            run (f);
 
         const float g = s.gain * (s.invert ? -1.0f : 1.0f);
         juce::FloatVectorOperations::multiply (dest, g, outLen);
