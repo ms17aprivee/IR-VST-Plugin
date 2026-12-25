@@ -224,7 +224,7 @@ void ResponseView::setEq (const SlotSettings& s, Colour c, double rate, bool slo
         return x.lowCut == y.lowCut && x.highCut == y.highCut && x.lowGain == y.lowGain && x.highGain == y.highGain
             && x.resFreq == y.resFreq && x.resGain == y.resGain && x.resQ == y.resQ
             && x.lowFreq == y.lowFreq && x.highFreq == y.highFreq
-            && x.lowCutStages == y.lowCutStages && x.highCutStages == y.highCutStages;
+            && x.lowCutOrder == y.lowCutOrder && x.highCutOrder == y.highCutOrder;
     };
     if (eqValid && same (s, eqSettings) && c == eqColour && slotLoaded == eqLoaded) return;
     eqSettings = s;
@@ -529,7 +529,7 @@ void ResponseView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails&
         wheelAccum = 0.0f;
         auto* sp = dynamic_cast<AudioParameterChoice*> (param (hn.slopeId));
         if (sp == nullptr) return;
-        const int idx = jlimit (0, sp->choices.size() - 1, sp->getIndex() + step);
+        const int idx = IRDsp::slopeIndexFromRank (jlimit (0, 4, IRDsp::slopeRank (sp->getIndex()) + step));
         sp->beginChangeGesture();
         *sp = idx;
         sp->endChangeGesture();

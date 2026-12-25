@@ -51,6 +51,17 @@ struct Biquad
         const double c = std::cos (w), al = std::sin (w) / (2.0 * q);
         setNormalised ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
     }
+    // 1. Ordnung (6 dB/Okt), -3 dB bei f
+    void makeHighPass1 (double sr, double f)
+    {
+        const double K = std::tan (juce::MathConstants<double>::pi * clampF (f, sr) / sr);
+        setNormalised (1.0, -1.0, 0.0, 1.0 + K, K - 1.0, 0.0);
+    }
+    void makeLowPass1 (double sr, double f)
+    {
+        const double K = std::tan (juce::MathConstants<double>::pi * clampF (f, sr) / sr);
+        setNormalised (K, K, 0.0, 1.0 + K, K - 1.0, 0.0);
+    }
     void makePeak (double sr, double f, double q, double gainDb)
     {
         const double A = std::pow (10.0, gainDb / 40.0);
@@ -91,8 +102,8 @@ struct SlotSettings
     float delayMs   = 0.0f;     // Phasen-/Zeitversatz
     float lowCut    = 20.0f;    // Hz (<= 20 = aus)
     float highCut   = 20000.0f; // Hz (>= 20000 = aus)
-    int   lowCutStages  = 1;    // Butterworth-Stufen: 1 = 12, 2 = 24, 3 = 36, 4 = 48 dB/Okt
-    int   highCutStages = 1;
+    int   lowCutOrder  = 2;     // Butterworth-Ordnung: 1 = 6, 2 = 12, 4 = 24, 6 = 36, 8 = 48 dB/Okt
+    int   highCutOrder = 2;
     float lowGain   = 0.0f;     // dB, Low-Shelf
     float lowFreq   = 120.0f;   // Hz, Eckfrequenz Low-Shelf
     static constexpr int numMids = 3;
@@ -137,13 +148,36 @@ namespace IRDsp
         return out;
     }
 
+    // Steilheits-Auswahl: Index 0..3 = 12/24/36/48 dB (kompatibel zu v14), Index 4 = 6 dB
+    inline int slopeIndexToOrder (int idx)      { static const int o[] = { 2, 4, 6, 8, 1 }; return o[juce::jlimit (0, 4, idx)]; }
+    // Reihenfolge beim Durchschalten (flach -> steil)
+    inline int slopeRank (int idx)              { static const int r[] = { 1, 2, 3, 4, 0 }; return r[juce::jlimit (0, 4, idx)]; }
+    inline int slopeIndexFromRank (int rank)    { static const int i[] = { 4, 0, 1, 2, 3 }; return i[juce::jlimit (0, 4, rank)]; }
+
     inline double highShelfFreq (double f, double sr) { return juce::jmin (f, sr * 0.45); }
 
-    // Güten einer Butterworth-Kaskade der Ordnung 2*stages (-3 dB an der Grenzfrequenz)
-    inline double butterworthQ (int stages, int k)
+    // Güte der k-ten 2.-Ordnung-Sektion einer Butterworth-Kaskade (gerade Ordnung, -3 dB an der Grenzfrequenz)
+    inline double butterworthQ (int order, int k)
     {
-        const int order = 2 * stages;
         return 1.0 / (2.0 * std::cos (juce::MathConstants<double>::pi * (2.0 * k + 1.0) / (2.0 * order)));
+    }
+
+    // Butterworth Hoch-/Tiefpass beliebiger Ordnung (1 = 6 dB/Okt, 2 = 12, 4 = 24 ...)
+    inline void addButterworth (std::vector<Biquad>& v, double sr, double f, int order, bool highPass)
+    {
+        Biquad b;
+        if (order <= 1)
+        {
+            if (highPass) b.makeHighPass1 (sr, f); else b.makeLowPass1 (sr, f);
+            v.push_back (b);
+            return;
+        }
+        for (int k = 0; k < order / 2; ++k)
+        {
+            if (highPass) b.makeHighPass (sr, f, butterworthQ (order, k));
+            else          b.makeLowPass  (sr, f, butterworthQ (order, k));
+            v.push_back (b);
+        }
     }
 
     // Die aktiven EQ-Filter eines Slots (gleiche Kette für Klang UND Anzeige)
@@ -151,12 +185,8 @@ namespace IRDsp
     {
         std::vector<Biquad> v;
         Biquad f;
-        if (s.lowCut > 20.5f)
-            for (int k = 0; k < juce::jlimit (1, 4, s.lowCutStages); ++k)
-                { f.makeHighPass (sr, s.lowCut, butterworthQ (juce::jlimit (1, 4, s.lowCutStages), k)); v.push_back (f); }
-        if (s.highCut < 19900.0f && s.highCut < sr * 0.48)
-            for (int k = 0; k < juce::jlimit (1, 4, s.highCutStages); ++k)
-                { f.makeLowPass (sr, s.highCut, butterworthQ (juce::jlimit (1, 4, s.highCutStages), k)); v.push_back (f); }
+        if (s.lowCut > 20.5f)                              addButterworth (v, sr, s.lowCut,  juce::jlimit (1, 8, s.lowCutOrder),  true);
+        if (s.highCut < 19900.0f && s.highCut < sr * 0.48) addButterworth (v, sr, s.highCut, juce::jlimit (1, 8, s.highCutOrder), false);
         if (std::abs (s.lowGain)  > 0.01f)                 { f.makeLowShelf (sr, juce::jmin ((double) s.lowFreq, sr * 0.45), s.lowGain); v.push_back (f); }
         for (int m = 0; m < SlotSettings::numMids; ++m)
             if (std::abs (s.midGain[m]) > 0.01f)           { f.makePeak     (sr, s.midFreq[m], s.midQ[m], s.midGain[m]); v.push_back (f); }

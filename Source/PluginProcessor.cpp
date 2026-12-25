@@ -57,7 +57,8 @@ AudioProcessorValueTreeState::ParameterLayout IRBlendAudioProcessor::createLayou
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "lc"), 1 },    n + "Low Cut",  freqRange (20.f, 500.f, 80.f), 20.f, Hz));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "hc"), 1 },    n + "High Cut", freqRange (2000.f, 20000.f, 7000.f), 20000.f, Hz));
         {
-            const StringArray slopes { "12 dB/Okt", "24 dB/Okt", "36 dB/Okt", "48 dB/Okt" };
+            // Reihenfolge der Einträge bleibt für alte Projekte gleich; 6 dB wurde hinten ergänzt
+            const StringArray slopes { "12 dB/Okt", "24 dB/Okt", "36 dB/Okt", "48 dB/Okt", "6 dB/Okt" };
             l.add (std::make_unique<AudioParameterChoice> (ParameterID { IDs::slot (i, "lcs"), 1 }, n + "Low Cut Slope",  slopes, 0));
             l.add (std::make_unique<AudioParameterChoice> (ParameterID { IDs::slot (i, "hcs"), 1 }, n + "High Cut Slope", slopes, 0));
         }
@@ -342,8 +343,8 @@ SlotSettings IRBlendAudioProcessor::getSlotSettings (int i, float weight) const
     s.midFreq[1] = p.mid2f->load(); s.midGain[1] = p.mid2->load();  s.midQ[1] = p.mid2q->load();
     s.midFreq[2] = p.mid3f->load(); s.midGain[2] = p.mid3->load();  s.midQ[2] = p.mid3q->load();
     s.resQ       = p.resq->load();
-    s.lowCutStages  = 1 + (int) std::lround (p.lcs->load());
-    s.highCutStages = 1 + (int) std::lround (p.hcs->load());
+    s.lowCutOrder  = IRDsp::slopeIndexToOrder ((int) std::lround (p.lcs->load()));
+    s.highCutOrder = IRDsp::slopeIndexToOrder ((int) std::lround (p.hcs->load()));
     s.highGain = p.high->load();
     s.resFreq  = p.resf->load();
     s.resGain  = p.res->load();
