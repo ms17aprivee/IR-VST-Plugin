@@ -91,6 +91,8 @@ struct SlotSettings
     float delayMs   = 0.0f;     // Phasen-/Zeitversatz
     float lowCut    = 20.0f;    // Hz (<= 20 = aus)
     float highCut   = 20000.0f; // Hz (>= 20000 = aus)
+    int   lowCutStages  = 1;    // Butterworth-Stufen: 1 = 12, 2 = 24, 3 = 36, 4 = 48 dB/Okt
+    int   highCutStages = 1;
     float lowGain   = 0.0f;     // dB, Low-Shelf
     float lowFreq   = 120.0f;   // Hz, Eckfrequenz Low-Shelf
     static constexpr int numMids = 3;
@@ -137,14 +139,25 @@ namespace IRDsp
 
     inline double highShelfFreq (double f, double sr) { return juce::jmin (f, sr * 0.45); }
 
+    // Güten einer Butterworth-Kaskade der Ordnung 2*stages (-3 dB an der Grenzfrequenz)
+    inline double butterworthQ (int stages, int k)
+    {
+        const int order = 2 * stages;
+        return 1.0 / (2.0 * std::cos (juce::MathConstants<double>::pi * (2.0 * k + 1.0) / (2.0 * order)));
+    }
+
     // Die aktiven EQ-Filter eines Slots (gleiche Kette für Klang UND Anzeige)
     inline std::vector<Biquad> buildEqFilters (double sr, const SlotSettings& s)
     {
         std::vector<Biquad> v;
         Biquad f;
-        if (s.lowCut > 20.5f)                              { f.makeHighPass (sr, s.lowCut, 0.7071);              v.push_back (f); }
-        if (s.highCut < 19900.0f && s.highCut < sr * 0.48) { f.makeLowPass  (sr, s.highCut, 0.7071);             v.push_back (f); }
-        if (std::abs (s.lowGain)  > 0.01f)                 { f.makeLowShelf (sr, s.lowFreq, s.lowGain);         v.push_back (f); }
+        if (s.lowCut > 20.5f)
+            for (int k = 0; k < juce::jlimit (1, 4, s.lowCutStages); ++k)
+                { f.makeHighPass (sr, s.lowCut, butterworthQ (juce::jlimit (1, 4, s.lowCutStages), k)); v.push_back (f); }
+        if (s.highCut < 19900.0f && s.highCut < sr * 0.48)
+            for (int k = 0; k < juce::jlimit (1, 4, s.highCutStages); ++k)
+                { f.makeLowPass (sr, s.highCut, butterworthQ (juce::jlimit (1, 4, s.highCutStages), k)); v.push_back (f); }
+        if (std::abs (s.lowGain)  > 0.01f)                 { f.makeLowShelf (sr, juce::jmin ((double) s.lowFreq, sr * 0.45), s.lowGain); v.push_back (f); }
         for (int m = 0; m < SlotSettings::numMids; ++m)
             if (std::abs (s.midGain[m]) > 0.01f)           { f.makePeak     (sr, s.midFreq[m], s.midQ[m], s.midGain[m]); v.push_back (f); }
         if (std::abs (s.highGain) > 0.01f)                 { f.makeHighShelf (sr, highShelfFreq (s.highFreq, sr), s.highGain); v.push_back (f); }

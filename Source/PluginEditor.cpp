@@ -223,7 +223,8 @@ void ResponseView::setEq (const SlotSettings& s, Colour c, double rate, bool slo
             if (x.midFreq[m] != y.midFreq[m] || x.midGain[m] != y.midGain[m] || x.midQ[m] != y.midQ[m]) return false;
         return x.lowCut == y.lowCut && x.highCut == y.highCut && x.lowGain == y.lowGain && x.highGain == y.highGain
             && x.resFreq == y.resFreq && x.resGain == y.resGain && x.resQ == y.resQ
-            && x.lowFreq == y.lowFreq && x.highFreq == y.highFreq;
+            && x.lowFreq == y.lowFreq && x.highFreq == y.highFreq
+            && x.lowCutStages == y.lowCutStages && x.highCutStages == y.highCutStages;
     };
     if (eqValid && same (s, eqSettings) && c == eqColour && slotLoaded == eqLoaded) return;
     eqSettings = s;
@@ -257,7 +258,7 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
 
     // Bedienhinweis
     {
-        const String hint ("Ziehen oder Shift + Maus: Punkt verschieben   Shift + Rad: Q (M1-M3, RES)   Doppelklick: Reset");
+        const String hint ("Ziehen oder Shift + Maus: Punkt verschieben   Shift + Rad: Q (M1-M3, RES) / Steilheit (LC, HC)   Doppelklick: Reset");
         g.setFont (uiFont (9.5f));
         const float w = (float) GlyphArrangement::getStringWidthInt (uiFont (9.5f), hint) + 10.0f;
         auto hr = a.reduced (4.0f, 3.0f).removeFromBottom (14.0f).withWidth (w);
@@ -285,18 +286,18 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
     g.strokePath (p, PathStrokeType (1.8f));
 
     // Punkte an den eingestellten Frequenzen
-    struct Node { const char* name; double freq; bool active; const char* freqId; const char* gainId; const char* qId; };
+    struct Node { const char* name; double freq; bool active; const char* freqId; const char* gainId; const char* qId; const char* slopeId; };
     const auto& s = eqSettings;
     const Node nodes[] =
     {
-        { "LC",   s.lowCut,                                    s.lowCut > 20.5f,                 "lc",    nullptr, nullptr },
-        { "LOW",  s.lowFreq,                                   std::abs (s.lowGain) > 0.01f,     "lowf",  "low",   nullptr },
-        { "RES",  s.resFreq,                                   std::abs (s.resGain) > 0.01f,     "resf",  "res",   "resq" },
-        { "M1",   s.midFreq[0],                                std::abs (s.midGain[0]) > 0.01f,  "midf",  "mid",   "midq" },
-        { "M2",   s.midFreq[1],                                std::abs (s.midGain[1]) > 0.01f,  "mid2f", "mid2",  "mid2q" },
-        { "M3",   s.midFreq[2],                                std::abs (s.midGain[2]) > 0.01f,  "mid3f", "mid3",  "mid3q" },
-        { "HIGH", IRDsp::highShelfFreq (s.highFreq, eqRate),   std::abs (s.highGain) > 0.01f,    "highf", "high",  nullptr },
-        { "HC",   s.highCut,                                   s.highCut < 19900.0f,             "hc",    nullptr, nullptr },
+        { "LC",   s.lowCut,                                    s.lowCut > 20.5f,                 "lc",    nullptr, nullptr, "lcs" },
+        { "LOW",  jmin ((double) s.lowFreq, eqRate * 0.45),    std::abs (s.lowGain) > 0.01f,     "lowf",  "low",   nullptr, nullptr },
+        { "RES",  s.resFreq,                                   std::abs (s.resGain) > 0.01f,     "resf",  "res",   "resq",  nullptr },
+        { "M1",   s.midFreq[0],                                std::abs (s.midGain[0]) > 0.01f,  "midf",  "mid",   "midq",  nullptr },
+        { "M2",   s.midFreq[1],                                std::abs (s.midGain[1]) > 0.01f,  "mid2f", "mid2",  "mid2q", nullptr },
+        { "M3",   s.midFreq[2],                                std::abs (s.midGain[2]) > 0.01f,  "mid3f", "mid3",  "mid3q", nullptr },
+        { "HIGH", IRDsp::highShelfFreq (s.highFreq, eqRate),   std::abs (s.highGain) > 0.01f,    "highf", "high",  nullptr, nullptr },
+        { "HC",   s.highCut,                                   s.highCut < 19900.0f,             "hc",    nullptr, nullptr, "hcs" },
     };
     hitNodes.clear();
     // Erst alle Punkte zeichnen, dann Beschriftungen kollisionsfrei platzieren
@@ -317,7 +318,7 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
         lbls.push_back ({ &n, x, y });
 
         const int idx = (int) hitNodes.size();
-        hitNodes.push_back ({ { x, y }, n.name, n.freqId, n.gainId, n.qId });
+        hitNodes.push_back ({ { x, y }, n.name, n.freqId, n.gainId, n.qId, n.slopeId });
         if (idx == hovered || idx == dragging)
         {
             g.setColour (Colours::white.withAlpha (0.9f));
@@ -356,8 +357,11 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
         if (hn.freqId != nullptr) txt << "  " << param (hn.freqId)->getCurrentValueAsText();
         if (hn.gainId != nullptr) txt << "  " << param (hn.gainId)->getCurrentValueAsText();
         if (hn.qId != nullptr) txt << "  " << param (hn.qId)->getCurrentValueAsText();
-        if (hn.freqId != nullptr && String (hn.freqId) == "lc" && eqSettings.lowCut <= 20.5f)  txt = "LC  Off (nach rechts ziehen)";
-        if (hn.freqId != nullptr && String (hn.freqId) == "hc" && eqSettings.highCut >= 19900.0f) txt = "HC  Off (nach links ziehen)";
+        if (hn.slopeId != nullptr) txt << "  " << param (hn.slopeId)->getCurrentValueAsText();
+        if (hn.freqId != nullptr && String (hn.freqId) == "lc" && eqSettings.lowCut <= 20.5f)
+            txt = "LC  Off (nach rechts ziehen)  " + param ("lcs")->getCurrentValueAsText();
+        if (hn.freqId != nullptr && String (hn.freqId) == "hc" && eqSettings.highCut >= 19900.0f)
+            txt = "HC  Off (nach links ziehen)  " + param ("hcs")->getCurrentValueAsText();
         g.setFont (uiFont (11.0f, true));
         const float w = (float) GlyphArrangement::getStringWidthInt (uiFont (11.0f, true), txt) + 14.0f;
         auto box = Rectangle<float> (w, 20.0f).withCentre (hn.pos.translated (0.0f, hn.pos.y > a.getCentreY() ? -34.0f : 34.0f))
@@ -496,7 +500,8 @@ void ResponseView::mouseExit (const MouseEvent&)
 void ResponseView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
 {
     const int n = dragging >= 0 ? dragging : findNode (e.position);
-    if (proc == nullptr || ! e.mods.isShiftDown() || n < 0 || hitNodes[(size_t) n].qId == nullptr)
+    if (proc == nullptr || ! e.mods.isShiftDown() || n < 0
+        || (hitNodes[(size_t) n].qId == nullptr && hitNodes[(size_t) n].slopeId == nullptr))
     {
         Component::mouseWheelMove (e, w);
         return;
@@ -504,12 +509,31 @@ void ResponseView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails&
     // Windows wandelt Shift + Rad oft in horizontales Scrollen um -> beide Achsen berücksichtigen
     float delta = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : w.deltaX;
     if (w.isReversed) delta = -delta;
-    auto* q = param (hitNodes[(size_t) n].qId);
-    const float cur = q->convertFrom0to1 (q->getValue());
-    const float next = q->getNormalisableRange().snapToLegalValue (cur * std::pow (2.0f, delta * 2.0f));
-    q->beginChangeGesture();
-    q->setValueNotifyingHost (q->convertTo0to1 (next));
-    q->endChangeGesture();
+    const auto& hn = hitNodes[(size_t) n];
+
+    if (hn.qId != nullptr)
+    {
+        auto* q = param (hn.qId);
+        const float cur = q->convertFrom0to1 (q->getValue());
+        const float next = q->getNormalisableRange().snapToLegalValue (cur * std::pow (2.0f, delta * 2.0f));
+        q->beginChangeGesture();
+        q->setValueNotifyingHost (q->convertTo0to1 (next));
+        q->endChangeGesture();
+    }
+    else
+    {
+        // Steilheit in Stufen: eine Rasterung = eine Stufe (Touchpads werden aufsummiert)
+        wheelAccum += delta;
+        if (std::abs (wheelAccum) < 0.1f) return;
+        const int step = wheelAccum > 0 ? 1 : -1;
+        wheelAccum = 0.0f;
+        auto* sp = dynamic_cast<AudioParameterChoice*> (param (hn.slopeId));
+        if (sp == nullptr) return;
+        const int idx = jlimit (0, sp->choices.size() - 1, sp->getIndex() + step);
+        sp->beginChangeGesture();
+        *sp = idx;
+        sp->endChangeGesture();
+    }
     refreshEqFromProcessor();
 }
 
@@ -519,7 +543,7 @@ void ResponseView::mouseDoubleClick (const MouseEvent& e)
     const int n = findNode (e.position);
     if (n < 0) return;
     const auto& hn = hitNodes[(size_t) n];
-    for (const char* id : { hn.freqId, hn.gainId, hn.qId })
+    for (const char* id : { hn.freqId, hn.gainId, hn.qId, hn.slopeId })
     {
         if (id == nullptr) continue;
         auto* p = param (id);

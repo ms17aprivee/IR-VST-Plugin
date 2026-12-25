@@ -123,7 +123,7 @@ private:
 
     struct SlotParams
     {
-        std::atomic<float> *on, *level, *pan, *pol, *delay, *lc, *hc, *low, *midf, *mid, *high, *resf, *res, *lowf, *highf, *midq, *mid2f, *mid2, *mid2q, *mid3f, *mid3, *mid3q, *resq;
+        std::atomic<float> *on, *level, *pan, *pol, *delay, *lc, *hc, *low, *midf, *mid, *high, *resf, *res, *lowf, *highf, *midq, *mid2f, *mid2, *mid2q, *mid3f, *mid3, *mid3q, *resq, *lcs, *hcs;
     };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();

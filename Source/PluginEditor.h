@@ -69,7 +69,8 @@ private:
     void grab (int index, juce::Point<float> pos);
     void release();
     void applyMove (juce::Point<float> pos);
-    struct HitNode { juce::Point<float> pos; const char* name; const char* freqId; const char* gainId; const char* qId; };
+    struct HitNode { juce::Point<float> pos; const char* name; const char* freqId; const char* gainId; const char* qId; const char* slopeId; };
+    float wheelAccum = 0.0f;
     std::vector<HitNode> hitNodes;
     int hovered = -1, dragging = -1;
     float startFreq = 0, startGain = 0;
