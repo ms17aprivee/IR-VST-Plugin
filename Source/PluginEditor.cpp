@@ -840,46 +840,43 @@ void SlotStrip::refresh (bool selected, float w)
 
 void SlotStrip::paint (Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (4.0f);
+    auto r = getLocalBounds().toFloat().reduced (2.0f, 2.0f);
     g.setColour (isSelected ? C::panelHi : C::panel);
-    g.fillRoundedRectangle (r, 6.0f);
+    g.fillRoundedRectangle (r, 5.0f);
     g.setColour (isSelected ? C::slot (index) : C::outline);
-    g.drawRoundedRectangle (r, 6.0f, isSelected ? 2.0f : 1.0f);
+    g.drawRoundedRectangle (r, 5.0f, isSelected ? 2.0f : 1.0f);
+
+    // Farbbalken links + Nummer
     g.setColour (C::slot (index));
-    g.fillRoundedRectangle (r.removeFromTop (4.0f).reduced (8.0f, 0.0f), 2.0f);
+    g.fillRoundedRectangle (r.withWidth (5.0f), 2.0f);
+    g.setFont (uiFont (15.0f, true));
+    g.drawText (String (index + 1), Rectangle<float> (r.getX() + 6.0f, r.getY(), 22.0f, r.getHeight()), Justification::centred);
 
-    auto head = getLocalBounds().reduced (14, 10).removeFromTop (18);
-    g.setFont (uiFont (12.0f, true));
-    g.drawText ("SLOT " + String (index + 1), head, Justification::centredLeft);
-    g.setColour (C::textDim);
-    g.setFont (uiFont (11.0f));
+    // Blend-Anteil rechts
     if (proc.slotHasIR (index))
-        g.drawText (String (roundToInt (weight * 100.0f)) + (proc.apvts.getRawParameterValue ("padMode")->load() > 0.5f ? "% Blend" : ""),
-                    head, Justification::centredRight);
-
-    // Gewichtsbalken
-    auto bar = getLocalBounds().reduced (14, 0).removeFromBottom (14).withTrimmedBottom (8).toFloat();
-    g.setColour (C::bg);
-    g.fillRoundedRectangle (bar, 2.0f);
-    g.setColour (C::slot (index).withAlpha (0.8f));
-    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, weight)), 2.0f);
+    {
+        g.setColour (C::textDim);
+        g.setFont (uiFont (11.0f));
+        const bool padMode = proc.apvts.getRawParameterValue ("padMode")->load() > 0.5f;
+        g.drawText (padMode ? String (roundToInt (weight * 100.0f)) + "%" : String ("-"),
+                    r.removeFromRight (46.0f).reduced (4.0f, 0.0f), Justification::centredRight);
+    }
 }
 
 void SlotStrip::resized()
 {
-    auto r = getLocalBounds().reduced (12, 10);
-    r.removeFromTop (22);
-    auto row = r.removeFromTop (28);
-    clearButton.setBounds (row.removeFromRight (26));
-    row.removeFromRight (4);
-    loadButton.setBounds (row);
-    r.removeFromTop (6);
-    row = r.removeFromTop (24);
-    onButton.setBounds (row.removeFromLeft (44));
-    row.removeFromLeft (4);
-    polButton.setBounds (row.removeFromLeft (30));
-    r.removeFromTop (6);
-    level.setBounds (r.removeFromTop (26));
+    auto r = getLocalBounds().reduced (6, 6);
+    r.removeFromLeft (26);                         // Nummer
+    r.removeFromRight (44);                        // Blend-Anteil
+    loadButton.setBounds (r.removeFromLeft (180));
+    r.removeFromLeft (3);
+    clearButton.setBounds (r.removeFromLeft (24));
+    r.removeFromLeft (8);
+    onButton.setBounds (r.removeFromLeft (40));
+    r.removeFromLeft (3);
+    polButton.setBounds (r.removeFromLeft (28));
+    r.removeFromLeft (8);
+    level.setBounds (r);
 }
 
 void SlotStrip::mouseDown (const MouseEvent&)
@@ -891,7 +888,11 @@ void SlotStrip::mouseDown (const MouseEvent&)
 SlotEditor::SlotEditor (IRBlendAudioProcessor& p) : proc (p)
 {
     for (auto* k : { &pan, &delay })
+    {
+        k->slider.setTextBoxStyle (Slider::TextBoxRight, false, 66, 18);
+        k->label.setJustificationType (Justification::centredLeft);
         addAndMakeVisible (k);
+    }
     polButton.setClickingTogglesState (true);
     addAndMakeVisible (polButton);
     setSlot (0);
@@ -925,22 +926,17 @@ void SlotEditor::paint (Graphics& g)
     const auto name = proc.slotHasIR (slot) ? proc.getSlotName (slot) : String ("leer");
     g.drawText ("SLOT " + String (slot + 1) + "  -  " + name, head, Justification::centredLeft);
 
-    auto info = getLocalBounds().reduced (16, 10).withTrimmedTop (30);
-    info.removeFromLeft (230);
-    g.setColour (C::textDim);
-    g.setFont (uiFont (11.0f));
-    g.drawFittedText ("EQ, Resonanz und Filter werden direkt im Frequenzgang eingestellt.",
-                      info, Justification::centredLeft, 2);
+
 }
 
 void SlotEditor::resized()
 {
     auto r = getLocalBounds().reduced (12, 8);
-    auto head = r.removeFromTop (26);
+    auto head = r.removeFromTop (24);
     polButton.setBounds (head.removeFromRight (110).reduced (0, 1));
-    r.removeFromTop (2);
-    pan.setBounds (r.removeFromLeft (110).reduced (2));
-    delay.setBounds (r.removeFromLeft (110).reduced (2));
+    pan.setBounds (r.removeFromLeft (125).reduced (2, 0));
+    r.removeFromLeft (30);
+    delay.setBounds (r.removeFromLeft (125).reduced (2, 0));
 }
 
 //==============================================================================
@@ -1466,28 +1462,33 @@ void IRBlendAudioProcessorEditor::paint (Graphics& g)
     g.drawText ("S T U D I O   -   IR LOADER & BLENDER", title, Justification::topLeft);
 
     drawPanel (g, centerCol, "BLEND MIXER");
-    drawPanel (g, rightCol.withTrimmedBottom (slotEditorHeight), "FREQUENZGANG");
+    drawPanel (g, freqCol, "FREQUENZGANG");
+    drawPanel (g, slotListArea, "SLOTS");
 
     if (proc.isAuditioning())
     {
         g.setColour (C::accent);
         g.setFont (uiFont (11.0f, true));
-        g.drawText ("AUDITION AKTIV - Blend umgangen", rightCol.withTrimmedBottom (slotEditorHeight).reduced (18, 10).removeFromTop (16), Justification::centredRight);
+        g.drawText ("AUDITION AKTIV - Blend umgangen", freqCol.reduced (18, 10).removeFromTop (16), Justification::centredRight);
     }
 }
 
 void IRBlendAudioProcessorEditor::resized()
 {
+    // Variante A: Bibliothek links (volle Höhe), Frequenzgang breit rechts oben,
+    // darunter Blend-Pad | Slot-Editor + Slot-Liste
     auto r = getLocalBounds().reduced (6);
-    topBar = r.removeFromTop (100);
-    leftCol = r.removeFromLeft (300);
-    bottomRow = r.removeFromBottom (170);
+    topBar = r.removeFromTop (92);
+    leftCol = r.removeFromLeft (290);
+    freqCol = r.removeFromTop (350);
     centerCol = r.removeFromLeft (380);
-    rightCol = r;
+    auto right = r;
+    slotEdArea = right.removeFromTop (slotEditorHeight);
+    slotListArea = right;
 
     // Kopfzeile
-    auto tb = topBar.reduced (14, 8);
-    tb.removeFromLeft (270);
+    auto tb = topBar.reduced (14, 6);
+    tb.removeFromLeft (260);
     auto btns = tb.removeFromRight (170);
     auto presetArea = tb.removeFromRight (180).reduced (8, 0);
     presetButton.setBounds (presetArea.removeFromTop (presetArea.getHeight() / 2).reduced (2, 4));
@@ -1500,6 +1501,8 @@ void IRBlendAudioProcessorEditor::resized()
 
     library.setBounds (leftCol);
 
+    response.setBounds (freqCol.reduced (8).withTrimmedTop (24));
+
     auto c = centerCol.reduced (8);
     auto ch = c.removeFromTop (30);
     padModeButton.setBounds (ch.removeFromRight (100).reduced (4, 4).translated (0, 2));
@@ -1507,10 +1510,9 @@ void IRBlendAudioProcessorEditor::resized()
     alignInfo.setBounds (c.removeFromBottom (34));
     pad.setBounds (c);
 
-    response.setBounds (rightCol.withTrimmedBottom (slotEditorHeight).reduced (8).withTrimmedTop (24));
-    slotEditor.setBounds (rightCol.withTrimmedTop (rightCol.getHeight() - slotEditorHeight));
+    slotEditor.setBounds (slotEdArea);
 
-    auto b = bottomRow;
-    const int sw = b.getWidth() / IDs::numSlots;
-    for (auto* s : strips) s->setBounds (b.removeFromLeft (sw));
+    auto list = slotListArea.reduced (8).withTrimmedTop (22);
+    const int rh = list.getHeight() / IDs::numSlots;
+    for (auto* st : strips) st->setBounds (list.removeFromTop (rh));
 }

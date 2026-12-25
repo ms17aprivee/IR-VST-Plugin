@@ -243,8 +243,8 @@ private:
     double previewRate = 48000.0;
     int lastRenderCounter = -1;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> topBar, leftCol, centerCol, rightCol, bottomRow;
-    static constexpr int slotEditorHeight = 118;
+    juce::Rectangle<int> topBar, leftCol, centerCol, freqCol, slotEdArea, slotListArea;
+    static constexpr int slotEditorHeight = 96;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (IRBlendAudioProcessorEditor)
 };
