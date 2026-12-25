@@ -59,6 +59,9 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void modifierKeysChanged (const juce::ModifierKeys&) override;
 
@@ -66,7 +69,7 @@ private:
     void grab (int index, juce::Point<float> pos);
     void release();
     void applyMove (juce::Point<float> pos);
-    struct HitNode { juce::Point<float> pos; const char* name; const char* freqId; const char* gainId; };
+    struct HitNode { juce::Point<float> pos; const char* name; const char* freqId; const char* gainId; const char* qId; };
     std::vector<HitNode> hitNodes;
     int hovered = -1, dragging = -1;
     float startFreq = 0, startGain = 0;
@@ -147,9 +150,7 @@ public:
 private:
     IRBlendAudioProcessor& proc;
     int slot = 0;
-    Knob lowCut { "LOW CUT" }, lowF { "LOW FREQ" }, low { "LOW" }, midF { "MID FREQ" }, mid { "MID" }, midQ { "MID Q" },
-         highF { "HIGH FREQ" }, high { "HIGH" }, highCut { "HIGH CUT" },
-         resF { "RES FREQ" }, res { "RESONANCE" }, pan { "PAN" }, delay { "PHASE SHIFT" };
+    Knob pan { "PAN" }, delay { "PHASE SHIFT" };
     juce::TextButton polButton { juce::String (juce::CharPointer_UTF8 ("POLARITY \xc3\x98")) };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> polAtt;
 };
@@ -243,6 +244,7 @@ private:
     int lastRenderCounter = -1;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> topBar, leftCol, centerCol, rightCol, bottomRow;
+    static constexpr int slotEditorHeight = 118;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (IRBlendAudioProcessorEditor)
 };

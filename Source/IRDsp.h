@@ -93,13 +93,15 @@ struct SlotSettings
     float highCut   = 20000.0f; // Hz (>= 20000 = aus)
     float lowGain   = 0.0f;     // dB, Low-Shelf
     float lowFreq   = 120.0f;   // Hz, Eckfrequenz Low-Shelf
-    float midFreq   = 1000.0f;  // Hz
-    float midGain   = 0.0f;     // dB, Peak
-    float midQ      = 0.9f;     // Güte Mid-Peak
+    static constexpr int numMids = 3;
+    float midFreq[numMids] = { 400.0f, 1000.0f, 2500.0f }; // Hz, 3 Mid-Peaks
+    float midGain[numMids] = { 0.0f, 0.0f, 0.0f };         // dB
+    float midQ[numMids]    = { 0.9f, 0.9f, 0.9f };         // Güte
     float highGain  = 0.0f;     // dB, High-Shelf
     float highFreq  = 6000.0f;  // Hz, Eckfrequenz High-Shelf
     float resFreq   = 100.0f;   // Hz
-    float resGain   = 0.0f;     // dB, Resonanz-Peak (Q hoch)
+    float resGain   = 0.0f;     // dB, Resonanz-Peak
+    float resQ      = 3.0f;     // Güte Resonanz
 };
 
 namespace IRDsp
@@ -143,9 +145,10 @@ namespace IRDsp
         if (s.lowCut > 20.5f)                              { f.makeHighPass (sr, s.lowCut, 0.7071);              v.push_back (f); }
         if (s.highCut < 19900.0f && s.highCut < sr * 0.48) { f.makeLowPass  (sr, s.highCut, 0.7071);             v.push_back (f); }
         if (std::abs (s.lowGain)  > 0.01f)                 { f.makeLowShelf (sr, s.lowFreq, s.lowGain);         v.push_back (f); }
-        if (std::abs (s.midGain)  > 0.01f)                 { f.makePeak     (sr, s.midFreq, s.midQ, s.midGain);  v.push_back (f); }
+        for (int m = 0; m < SlotSettings::numMids; ++m)
+            if (std::abs (s.midGain[m]) > 0.01f)           { f.makePeak     (sr, s.midFreq[m], s.midQ[m], s.midGain[m]); v.push_back (f); }
         if (std::abs (s.highGain) > 0.01f)                 { f.makeHighShelf (sr, highShelfFreq (s.highFreq, sr), s.highGain); v.push_back (f); }
-        if (std::abs (s.resGain)  > 0.01f)                 { f.makePeak     (sr, s.resFreq, 3.0, s.resGain);     v.push_back (f); }
+        if (std::abs (s.resGain)  > 0.01f)                 { f.makePeak     (sr, s.resFreq, s.resQ, s.resGain); v.push_back (f); }
         return v;
     }
 

@@ -57,15 +57,23 @@ AudioProcessorValueTreeState::ParameterLayout IRBlendAudioProcessor::createLayou
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "lc"), 1 },    n + "Low Cut",  freqRange (20.f, 500.f, 80.f), 20.f, Hz));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "hc"), 1 },    n + "High Cut", freqRange (2000.f, 20000.f, 7000.f), 20000.f, Hz));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "low"), 1 },   n + "Low",      NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
-        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "midf"), 1 },  n + "Mid Freq", freqRange (200.f, 5000.f, 1000.f), 1000.f, Hz));
-        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid"), 1 },   n + "Mid",      NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
+        // 3 Mid-Filter. MID 1 nutzt die alten IDs (midf/mid/midq) -> alte Projekte bleiben kompatibel
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "midf"), 1 },  n + "Mid 1 Freq", freqRange (100.f, 8000.f, 1000.f), 400.f, Hz));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid"), 1 },   n + "Mid 1",      NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid2f"), 1 }, n + "Mid 2 Freq", freqRange (100.f, 8000.f, 1000.f), 1000.f, Hz));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid2"), 1 },  n + "Mid 2",      NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid3f"), 1 }, n + "Mid 3 Freq", freqRange (100.f, 8000.f, 1000.f), 2500.f, Hz));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid3"), 1 },  n + "Mid 3",      NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "high"), 1 },  n + "High",     NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "lowf"), 1 },  n + "Low Freq",  freqRange (30.f, 600.f, 120.f), 120.f, Hz));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "highf"), 1 }, n + "High Freq", freqRange (1000.f, 12000.f, 4000.f), 6000.f, Hz));
         {
             NormalisableRange<float> qr (0.2f, 10.0f, 0.01f); qr.setSkewForCentre (1.0f);
-            l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "midq"), 1 }, n + "Mid Q", qr, 0.9f,
-                       AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return "Q " + String (v, 2); })));
+            auto qa = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return "Q " + String (v, 2); });
+            l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "midq"), 1 },  n + "Mid 1 Q", qr, 0.9f, qa));
+            l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid2q"), 1 }, n + "Mid 2 Q", qr, 0.9f, qa));
+            l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "mid3q"), 1 }, n + "Mid 3 Q", qr, 0.9f, qa));
+            l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "resq"), 1 },  n + "Resonance Q", qr, 3.0f, qa));
         }
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "resf"), 1 },  n + "Resonance Freq", freqRange (40.f, 300.f, 100.f), 100.f, Hz));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { IDs::slot (i, "res"), 1 },   n + "Resonance", NormalisableRange<float> (-12.f, 12.f, 0.1f), 0.f, dB));
@@ -91,7 +99,8 @@ IRBlendAudioProcessor::IRBlendAudioProcessor()
         auto s = [&] (const char* n) { return p (IDs::slot (i, n)); };
         sp[(size_t) i] = { s ("on"), s ("level"), s ("pan"), s ("pol"), s ("delay"), s ("lc"), s ("hc"),
                            s ("low"), s ("midf"), s ("mid"), s ("high"), s ("resf"), s ("res"),
-                           s ("lowf"), s ("highf"), s ("midq") };
+                           s ("lowf"), s ("highf"), s ("midq"), s ("mid2f"), s ("mid2"), s ("mid2q"),
+                           s ("mid3f"), s ("mid3"), s ("mid3q"), s ("resq") };
     }
 
     // Alle Parameter, die das IR verändern, lösen ein Neu-Rendern aus
@@ -324,14 +333,15 @@ SlotSettings IRBlendAudioProcessor::getSlotSettings (int i, float weight) const
     s.lowCut   = p.lc->load();
     s.highCut  = p.hc->load();
     s.lowGain  = p.low->load();
-    s.midFreq  = p.midf->load();
-    s.midGain  = p.mid->load();
+    s.midFreq[0] = p.midf->load();  s.midGain[0] = p.mid->load();   s.midQ[0] = p.midq->load();
+    s.midFreq[1] = p.mid2f->load(); s.midGain[1] = p.mid2->load();  s.midQ[1] = p.mid2q->load();
+    s.midFreq[2] = p.mid3f->load(); s.midGain[2] = p.mid3->load();  s.midQ[2] = p.mid3q->load();
+    s.resQ       = p.resq->load();
     s.highGain = p.high->load();
     s.resFreq  = p.resf->load();
     s.resGain  = p.res->load();
     s.lowFreq  = p.lowf->load();
     s.highFreq = p.highf->load();
-    s.midQ     = p.midq->load();
     return s;
 }
 

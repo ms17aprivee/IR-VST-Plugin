@@ -219,9 +219,11 @@ void ResponseView::setEq (const SlotSettings& s, Colour c, double rate, bool slo
 {
     auto same = [] (const SlotSettings& x, const SlotSettings& y)
     {
-        return x.lowCut == y.lowCut && x.highCut == y.highCut && x.lowGain == y.lowGain && x.midFreq == y.midFreq
-            && x.midGain == y.midGain && x.highGain == y.highGain && x.resFreq == y.resFreq && x.resGain == y.resGain
-            && x.lowFreq == y.lowFreq && x.highFreq == y.highFreq && x.midQ == y.midQ;
+        for (int m = 0; m < SlotSettings::numMids; ++m)
+            if (x.midFreq[m] != y.midFreq[m] || x.midGain[m] != y.midGain[m] || x.midQ[m] != y.midQ[m]) return false;
+        return x.lowCut == y.lowCut && x.highCut == y.highCut && x.lowGain == y.lowGain && x.highGain == y.highGain
+            && x.resFreq == y.resFreq && x.resGain == y.resGain && x.resQ == y.resQ
+            && x.lowFreq == y.lowFreq && x.highFreq == y.highFreq;
     };
     if (eqValid && same (s, eqSettings) && c == eqColour && slotLoaded == eqLoaded) return;
     eqSettings = s;
@@ -255,7 +257,7 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
 
     // Bedienhinweis
     {
-        const String hint ("Shift + Maus: Punkt verschieben   Shift + Rad: Q (MID)   Doppelklick: Reset");
+        const String hint ("Ziehen oder Shift + Maus: Punkt verschieben   Shift + Rad: Q (M1-M3, RES)   Doppelklick: Reset");
         g.setFont (uiFont (9.5f));
         const float w = (float) GlyphArrangement::getStringWidthInt (uiFont (9.5f), hint) + 10.0f;
         auto hr = a.reduced (4.0f, 3.0f).removeFromBottom (14.0f).withWidth (w);
@@ -283,16 +285,18 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
     g.strokePath (p, PathStrokeType (1.8f));
 
     // Punkte an den eingestellten Frequenzen
-    struct Node { const char* name; double freq; bool active; const char* freqId; const char* gainId; };
+    struct Node { const char* name; double freq; bool active; const char* freqId; const char* gainId; const char* qId; };
     const auto& s = eqSettings;
     const Node nodes[] =
     {
-        { "LC",   s.lowCut,                      s.lowCut > 20.5f,              "lc",   nullptr },
-        { "LOW",  s.lowFreq,                     std::abs (s.lowGain) > 0.01f,  "lowf", "low" },
-        { "RES",  s.resFreq,                     std::abs (s.resGain) > 0.01f,  "resf", "res" },
-        { "MID",  s.midFreq,                     std::abs (s.midGain) > 0.01f,  "midf", "mid" },
-        { "HIGH", IRDsp::highShelfFreq (s.highFreq, eqRate), std::abs (s.highGain) > 0.01f, "highf", "high" },
-        { "HC",   s.highCut,                     s.highCut < 19900.0f,          "hc",   nullptr },
+        { "LC",   s.lowCut,                                    s.lowCut > 20.5f,                 "lc",    nullptr, nullptr },
+        { "LOW",  s.lowFreq,                                   std::abs (s.lowGain) > 0.01f,     "lowf",  "low",   nullptr },
+        { "RES",  s.resFreq,                                   std::abs (s.resGain) > 0.01f,     "resf",  "res",   "resq" },
+        { "M1",   s.midFreq[0],                                std::abs (s.midGain[0]) > 0.01f,  "midf",  "mid",   "midq" },
+        { "M2",   s.midFreq[1],                                std::abs (s.midGain[1]) > 0.01f,  "mid2f", "mid2",  "mid2q" },
+        { "M3",   s.midFreq[2],                                std::abs (s.midGain[2]) > 0.01f,  "mid3f", "mid3",  "mid3q" },
+        { "HIGH", IRDsp::highShelfFreq (s.highFreq, eqRate),   std::abs (s.highGain) > 0.01f,    "highf", "high",  nullptr },
+        { "HC",   s.highCut,                                   s.highCut < 19900.0f,             "hc",    nullptr, nullptr },
     };
     hitNodes.clear();
     // Erst alle Punkte zeichnen, dann Beschriftungen kollisionsfrei platzieren
@@ -313,7 +317,7 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
         lbls.push_back ({ &n, x, y });
 
         const int idx = (int) hitNodes.size();
-        hitNodes.push_back ({ { x, y }, n.name, n.freqId, n.gainId });
+        hitNodes.push_back ({ { x, y }, n.name, n.freqId, n.gainId, n.qId });
         if (idx == hovered || idx == dragging)
         {
             g.setColour (Colours::white.withAlpha (0.9f));
@@ -351,7 +355,7 @@ void ResponseView::paintEq (Graphics& g, Rectangle<float> a)
         String txt = hn.name;
         if (hn.freqId != nullptr) txt << "  " << param (hn.freqId)->getCurrentValueAsText();
         if (hn.gainId != nullptr) txt << "  " << param (hn.gainId)->getCurrentValueAsText();
-        if (String (hn.name) == "MID") txt << "  " << param ("midq")->getCurrentValueAsText();
+        if (hn.qId != nullptr) txt << "  " << param (hn.qId)->getCurrentValueAsText();
         if (hn.freqId != nullptr && String (hn.freqId) == "lc" && eqSettings.lowCut <= 20.5f)  txt = "LC  Off (nach rechts ziehen)";
         if (hn.freqId != nullptr && String (hn.freqId) == "hc" && eqSettings.highCut >= 19900.0f) txt = "HC  Off (nach links ziehen)";
         g.setFont (uiFont (11.0f, true));
@@ -462,6 +466,27 @@ void ResponseView::modifierKeysChanged (const ModifierKeys& mods)
         grab (hovered, getMouseXYRelative().toFloat());
 }
 
+void ResponseView::mouseDown (const MouseEvent& e)
+{
+    if (proc == nullptr || ! e.mods.isLeftButtonDown()) return;
+    const int n = dragging >= 0 ? dragging : findNode (e.position);
+    if (n < 0) return;
+    release();
+    grab (n, e.position);
+}
+
+void ResponseView::mouseDrag (const MouseEvent& e)
+{
+    if (dragging >= 0) applyMove (e.position);
+}
+
+void ResponseView::mouseUp (const MouseEvent& e)
+{
+    release();
+    if (e.mods.isShiftDown() && hovered >= 0)  // Shift gehalten -> im Shift-Modus weitermachen
+        grab (hovered, e.position);
+}
+
 void ResponseView::mouseExit (const MouseEvent&)
 {
     release();
@@ -471,7 +496,7 @@ void ResponseView::mouseExit (const MouseEvent&)
 void ResponseView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
 {
     const int n = dragging >= 0 ? dragging : findNode (e.position);
-    if (proc == nullptr || ! e.mods.isShiftDown() || n < 0 || String (hitNodes[(size_t) n].name) != "MID")
+    if (proc == nullptr || ! e.mods.isShiftDown() || n < 0 || hitNodes[(size_t) n].qId == nullptr)
     {
         Component::mouseWheelMove (e, w);
         return;
@@ -479,7 +504,7 @@ void ResponseView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails&
     // Windows wandelt Shift + Rad oft in horizontales Scrollen um -> beide Achsen berücksichtigen
     float delta = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : w.deltaX;
     if (w.isReversed) delta = -delta;
-    auto* q = param ("midq");
+    auto* q = param (hitNodes[(size_t) n].qId);
     const float cur = q->convertFrom0to1 (q->getValue());
     const float next = q->getNormalisableRange().snapToLegalValue (cur * std::pow (2.0f, delta * 2.0f));
     q->beginChangeGesture();
@@ -494,7 +519,7 @@ void ResponseView::mouseDoubleClick (const MouseEvent& e)
     const int n = findNode (e.position);
     if (n < 0) return;
     const auto& hn = hitNodes[(size_t) n];
-    for (const char* id : { hn.freqId, hn.gainId, String (hn.name) == "MID" ? "midq" : (const char*) nullptr })
+    for (const char* id : { hn.freqId, hn.gainId, hn.qId })
     {
         if (id == nullptr) continue;
         auto* p = param (id);
@@ -865,7 +890,7 @@ void SlotStrip::mouseDown (const MouseEvent&)
 //==============================================================================
 SlotEditor::SlotEditor (IRBlendAudioProcessor& p) : proc (p)
 {
-    for (auto* k : { &lowCut, &lowF, &low, &midF, &mid, &midQ, &highF, &high, &highCut, &resF, &res, &pan, &delay })
+    for (auto* k : { &pan, &delay })
         addAndMakeVisible (k);
     polButton.setClickingTogglesState (true);
     addAndMakeVisible (polButton);
@@ -876,10 +901,7 @@ void SlotEditor::setSlot (int i)
 {
     slot = i;
     const auto c = C::slot (i);
-    struct { Knob* k; const char* id; } map[] = { { &lowCut, "lc" }, { &low, "low" }, { &midF, "midf" }, { &mid, "mid" },
-                                                 { &lowF, "lowf" }, { &highF, "highf" }, { &midQ, "midq" },
-                                                 { &high, "high" }, { &highCut, "hc" }, { &resF, "resf" }, { &res, "res" },
-                                                 { &pan, "pan" }, { &delay, "delay" } };
+    struct { Knob* k; const char* id; } map[] = { { &pan, "pan" }, { &delay, "delay" } };
     for (auto& m : map)
     {
         m.k->slider.setColour (Slider::rotarySliderFillColourId, c);
@@ -903,28 +925,22 @@ void SlotEditor::paint (Graphics& g)
     const auto name = proc.slotHasIR (slot) ? proc.getSlotName (slot) : String ("leer");
     g.drawText ("SLOT " + String (slot + 1) + "  -  " + name, head, Justification::centredLeft);
 
-    // Gruppenbeschriftungen
+    auto info = getLocalBounds().reduced (16, 10).withTrimmedTop (30);
+    info.removeFromLeft (230);
     g.setColour (C::textDim);
-    g.setFont (uiFont (10.0f, true));
-    auto r = getLocalBounds().reduced (12, 8);
-    r.removeFromTop (34);
-    g.drawText ("EQ", r.removeFromTop (12), Justification::centredLeft);
+    g.setFont (uiFont (11.0f));
+    g.drawFittedText ("EQ, Resonanz und Filter werden direkt im Frequenzgang eingestellt.",
+                      info, Justification::centredLeft, 2);
 }
 
 void SlotEditor::resized()
 {
     auto r = getLocalBounds().reduced (12, 8);
-    auto head = r.removeFromTop (28);
-    polButton.setBounds (head.removeFromRight (110).reduced (0, 2));
-    r.removeFromTop (18);
-
-    const int rowH = (r.getHeight() - 8) / 2;
-    auto row1 = r.removeFromTop (rowH);
-    r.removeFromTop (8);
-    auto row2 = r.removeFromTop (rowH);
-    const int kw = row1.getWidth() / 7;
-    for (auto* k : { &lowCut, &lowF, &low, &midF, &mid, &midQ, &highF }) k->setBounds (row1.removeFromLeft (kw).reduced (1));
-    for (auto* k : { &high, &highCut, &resF, &res, &pan, &delay })       k->setBounds (row2.removeFromLeft (kw).reduced (1));
+    auto head = r.removeFromTop (26);
+    polButton.setBounds (head.removeFromRight (110).reduced (0, 1));
+    r.removeFromTop (2);
+    pan.setBounds (r.removeFromLeft (110).reduced (2));
+    delay.setBounds (r.removeFromLeft (110).reduced (2));
 }
 
 //==============================================================================
@@ -1450,13 +1466,13 @@ void IRBlendAudioProcessorEditor::paint (Graphics& g)
     g.drawText ("S T U D I O   -   IR LOADER & BLENDER", title, Justification::topLeft);
 
     drawPanel (g, centerCol, "BLEND MIXER");
-    drawPanel (g, rightCol.withHeight (250), "FREQUENZGANG");
+    drawPanel (g, rightCol.withTrimmedBottom (slotEditorHeight), "FREQUENZGANG");
 
     if (proc.isAuditioning())
     {
         g.setColour (C::accent);
         g.setFont (uiFont (11.0f, true));
-        g.drawText ("AUDITION AKTIV - Blend umgangen", rightCol.withHeight (250).reduced (18, 10).removeFromTop (16), Justification::centredRight);
+        g.drawText ("AUDITION AKTIV - Blend umgangen", rightCol.withTrimmedBottom (slotEditorHeight).reduced (18, 10).removeFromTop (16), Justification::centredRight);
     }
 }
 
@@ -1491,8 +1507,8 @@ void IRBlendAudioProcessorEditor::resized()
     alignInfo.setBounds (c.removeFromBottom (34));
     pad.setBounds (c);
 
-    response.setBounds (rightCol.withHeight (250).reduced (8).withTrimmedTop (24));
-    slotEditor.setBounds (rightCol.withTrimmedTop (250));
+    response.setBounds (rightCol.withTrimmedBottom (slotEditorHeight).reduced (8).withTrimmedTop (24));
+    slotEditor.setBounds (rightCol.withTrimmedTop (rightCol.getHeight() - slotEditorHeight));
 
     auto b = bottomRow;
     const int sw = b.getWidth() / IDs::numSlots;
